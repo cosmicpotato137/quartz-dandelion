@@ -82,6 +82,12 @@ interface GraphDisplayOptions {
      * it moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them.
      */
     hoverShift: number;
+    /**
+     * Milliseconds the hover highlight takes to fade in or out: the hovered neighbourhood's colours
+     * and labels, and the dimming of everything else. Moving straight from one node to another
+     * crossfades the two neighbourhoods. 0 switches at once.
+     */
+    hoverFade: number;
 }
 interface GraphForceOptions {
     /** Pulls every node towards the centre. Obsidian's slider runs from 0 to 1. */

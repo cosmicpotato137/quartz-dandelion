@@ -1,6 +1,7 @@
 // Labels are rasterised once into a single texture atlas, so every label is one textured quad and
 // all of them draw in one call. The text is white; the shader tints it with the theme colour.
 
+import { clamp } from "./math";
 import type { LabelRect } from "./scene";
 
 export interface ShelfPacking {
@@ -86,8 +87,8 @@ export function buildLabelAtlas(
     }
 
     // Resizing a canvas resets its context state, so set the font again afterwards.
-    canvas.width = Math.max(1, Math.min(maxSize, packing.width));
-    canvas.height = Math.max(1, Math.min(maxSize, packing.height));
+    canvas.width = clamp(packing.width, 1, maxSize);
+    canvas.height = clamp(packing.height, 1, maxSize);
     ctx.font = `${px}px ${family}`;
     ctx.fillStyle = "#fff";
     ctx.textBaseline = "alphabetic";

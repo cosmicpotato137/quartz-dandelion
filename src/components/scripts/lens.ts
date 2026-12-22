@@ -50,15 +50,20 @@ export interface Projected {
   scale: number;
 }
 
+/** The canvas margin in effect: `lens.margin`, but never more than half the canvas. */
+function effectiveMargin(lens: Lens): number {
+  return Math.min(lens.margin, lens.width / 2, lens.height / 2);
+}
+
 /** Keeps a lens centre inside the canvas margin, where the map is defined. */
 export function clampCentre(lens: Lens, x: number, y: number): [number, number] {
-  const m = Math.min(lens.margin, lens.width / 2, lens.height / 2);
+  const m = effectiveMargin(lens);
   return [clamp(x, m, lens.width - m), clamp(y, m, lens.height - m)];
 }
 
 /** Distance from the lens centre to the canvas margin along the unit direction (dx, dy). */
 function boundaryDistance(lens: Lens, dx: number, dy: number): number {
-  const m = Math.min(lens.margin, lens.width / 2, lens.height / 2);
+  const m = effectiveMargin(lens);
   let t = Infinity;
   if (dx > 1e-9) t = Math.min(t, (lens.width - m - lens.cx) / dx);
   else if (dx < -1e-9) t = Math.min(t, (lens.cx - m) / -dx);
@@ -75,21 +80,33 @@ function magnificationOf(lens: Lens) {
   return clampMagnification(lens.mode, lens.magnification);
 }
 
-/** The crossfade in effect, if any: the second magnification and how far towards it. */
+// Reused by mixOf: project runs for every node every frame, so it shouldn't allocate.
+const mixScratch = { m: 1, a: 0 };
+
+/**
+ * The crossfade in effect, if any: the second magnification and how far towards it. The result is
+ * shared between calls, so read it before calling again.
+ */
 function mixOf(lens: Lens): { m: number; a: number } | null {
   const mix = lens.mode === "focus" ? lens.mix : null;
   if (!mix || !(mix.amount > 0)) return null;
-  return { m: clampMagnification(lens.mode, mix.magnification), a: Math.min(1, mix.amount) };
+  mixScratch.m = clampMagnification(lens.mode, mix.magnification);
+  mixScratch.a = Math.min(1, mix.amount);
+  return mixScratch;
 }
 
-/** Focus map at magnification m, for x = distance / boundary distance in 0..1: f(x) and scale. */
-function focusMap(m: number, x: number): { f: number; scale: number } {
-  const denom = (m - 1) * x + 1;
-  const f = (m * x) / denom;
-  const fPrime = m / (denom * denom);
+/** Focus map at magnification m, for x = distance / boundary distance in 0..1. */
+function focusF(m: number, x: number): number {
+  return (m * x) / ((m - 1) * x + 1);
+}
+
+/** How much the focus map at magnification m scales a node at x, where it maps x to f. */
+function focusScale(m: number, x: number, f: number): number {
   // Contracting space gathers nodes around the pointer. Grow from 1/m at the centre to 1 at the
   // far rim, so the outside-pointer effect never shrinks nodes.
-  return { f, scale: m < 1 ? Math.pow(m, x - 1) : Math.sqrt(fPrime * (f / x)) };
+  if (m < 1) return Math.pow(m, x - 1);
+  const denom = (m - 1) * x + 1;
+  return Math.sqrt((m / (denom * denom)) * (f / x));
 }
 
 /** Maps layout point (ux, uy), in canvas pixels, to the screen. Writes into and returns `out`. */
@@ -118,13 +135,12 @@ export function project(
   let f: number;
   if (lens.mode === "focus") {
     x = Math.min(x, 1);
-    const a = focusMap(m, x);
-    f = a.f;
-    out.scale = a.scale;
+    f = focusF(m, x);
+    out.scale = focusScale(m, x, f);
     if (mix) {
-      const c = focusMap(mix.m, x);
-      f = lerp(f, c.f, mix.a);
-      out.scale = lerp(out.scale, c.scale, mix.a);
+      const fm = focusF(mix.m, x);
+      f = lerp(f, fm, mix.a);
+      out.scale = lerp(out.scale, focusScale(mix.m, x, fm), mix.a);
     }
   } else {
     f = Math.tanh(m * x);
@@ -155,7 +171,7 @@ export function unproject(lens: Lens, sx: number, sy: number): [number, number] 
     let hi = 1;
     for (let i = 0; i < 40; i++) {
       const mid = (lo + hi) / 2;
-      const blended = lerp(focusMap(m, mid).f, focusMap(mix.m, mid).f, mix.a);
+      const blended = lerp(focusF(m, mid), focusF(mix.m, mid), mix.a);
       if (blended < f) lo = mid;
       else hi = mid;
     }
@@ -187,7 +203,7 @@ export function focusKeepFraction(m: number, minScale: number): number {
  * Hard against an edge, the box only extends away from it.
  */
 export function keepBox(lens: Lens, fraction: number): [number, number, number, number] {
-  const m = Math.min(lens.margin, lens.width / 2, lens.height / 2);
+  const m = effectiveMargin(lens);
   const f = clamp(fraction, 0, 1);
   return [
     lens.cx - f * Math.max(lens.cx - m, 0),

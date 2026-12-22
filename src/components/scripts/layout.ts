@@ -380,12 +380,18 @@ export function boundsForce(strength = 0.25): BoundsForce {
   let nodes: GraphNode[] = [];
   let focusIds = new Set<string>();
   let box: Box | null = null;
+  // How far the node last passed to `excess` is outside the box; reused, as it runs every tick.
+  const ex: [number, number] = [0, 0];
 
   const excess = (node: GraphNode): [number, number] => {
-    if (!box || node.fx != null || !focusIds.has(node.id)) return [0, 0];
+    ex[0] = 0;
+    ex[1] = 0;
+    if (!box || node.fx != null || !focusIds.has(node.id)) return ex;
     const x = node.x ?? 0;
     const y = node.y ?? 0;
-    return [clamp(x, box[0], box[2]) - x, clamp(y, box[1], box[3]) - y];
+    ex[0] = clamp(x, box[0], box[2]) - x;
+    ex[1] = clamp(y, box[1], box[3]) - y;
+    return ex;
   };
 
   const force = ((_alpha: number) => {
@@ -460,6 +466,8 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   const settle = settleForce();
   const bounds = boundsForce();
   let box: Box | null = null;
+  // The IDs the forces are currently split around (empty: not split).
+  let split = new Set<string>();
 
   // d3 runs forces in the order they were added, so settling goes after the forces it damps, and
   // the bounds after that, so they still apply once a group has been settled.
@@ -480,7 +488,11 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     // A new split starts with both groups moving freely.
     settle.setFactors(focus, 1, 1);
     bounds.setBounds(focus, box);
-    const split = apart ? focusIds : new Set<string>();
+    const next = apart ? focusIds : new Set<string>();
+    // Rebuilding re-initialises every pairwise force, so skip it when the split is unchanged
+    // (e.g. a press or release that doesn't change what is hovered).
+    if (next.size === split.size && [...next].every((id) => split.has(id))) return;
+    split = next;
     const groups = focusGroups(model.nodes, split);
     charge.setGroups(groups);
     collide.setGroups(groups);

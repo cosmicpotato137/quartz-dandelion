@@ -30,7 +30,10 @@ import {
 } from "./scene";
 
 export interface Renderer {
-  /** False when the browser cannot render to half-float textures, which the membrane needs. */
+  /**
+   * False when the membrane wasn't asked for, or the browser cannot render to half-float textures,
+   * which it needs.
+   */
   readonly organicSupported: boolean;
   /** Largest texture side the GPU allows, capped at 4096. */
   readonly maxTextureSize: number;
@@ -105,6 +108,7 @@ function setupResources(
   gl: WebGL2RenderingContext,
   pixelWidth: number,
   pixelHeight: number,
+  organic: boolean,
 ): Resources {
   const buffers: WebGLBuffer[] = [];
   function staticBuffer(data: number[]) {
@@ -198,9 +202,10 @@ function setupResources(
   gl.bindTexture(gl.TEXTURE_2D, atlas);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
 
-  // The membrane needs a half-float render target. Without one, links fall back to lines.
+  // The membrane needs a half-float render target. Without one, links fall back to lines. Its
+  // canvas-sized target is skipped altogether when the graph isn't organic.
   let membrane: Membrane | null = null;
-  if (gl.getExtension("EXT_color_buffer_float")) {
+  if (organic && gl.getExtension("EXT_color_buffer_float")) {
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, pixelWidth, pixelHeight);
@@ -259,14 +264,15 @@ function deleteResources(gl: WebGL2RenderingContext, r: Resources) {
 }
 
 /**
- * Sizes `canvas` to `width` x `height` CSS pixels at `dpr` and sets up every pass. Returns null when
- * the browser has no WebGL2.
+ * Sizes `canvas` to `width` x `height` CSS pixels at `dpr` and sets up every pass, the membrane's
+ * only if `organic`. Returns null when the browser has no WebGL2.
  */
 export function createRenderer(
   canvas: HTMLCanvasElement,
   width: number,
   height: number,
   dpr: number,
+  organic = true,
 ): Renderer | null {
   const pixelWidth = Math.max(1, Math.round(width * dpr));
   const pixelHeight = Math.max(1, Math.round(height * dpr));
@@ -285,7 +291,7 @@ export function createRenderer(
   if (!context) return null;
   const gl: WebGL2RenderingContext = context;
 
-  let res: Resources | null = setupResources(gl, pixelWidth, pixelHeight);
+  let res: Resources | null = setupResources(gl, pixelWidth, pixelHeight, organic);
   let atlasSource: TexImageSource | null = null;
   let destroyed = false;
 
@@ -310,7 +316,7 @@ export function createRenderer(
   function onRestored() {
     if (destroyed) return;
     try {
-      res = setupResources(gl, pixelWidth, pixelHeight);
+      res = setupResources(gl, pixelWidth, pixelHeight, organic);
       uploadAtlas();
       renderer.onRestored?.();
     } catch (err) {

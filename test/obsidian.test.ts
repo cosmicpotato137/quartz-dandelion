@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  defaultDisplayOptions,
+  defaultForceOptions,
   nodeRadius,
   repelStrength,
   sliderToStrength,
@@ -46,5 +49,15 @@ describe("Obsidian display mapping", () => {
     expect(textAlpha(Math.SQRT1_2, 0)).toBeCloseTo(0.5);
     expect(textAlpha(0.25, -2)).toBe(1);
     expect(textAlpha(4, 3)).toBe(0);
+  });
+});
+
+describe("package.json defaultOptions", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const defaults = manifest.quartz.defaultOptions;
+
+  it.each(["localGraph", "globalGraph"])("lists the same %s display and force defaults", (key) => {
+    expect(defaults[key].display).toEqual(defaultDisplayOptions);
+    expect(defaults[key].forces).toEqual(defaultForceOptions);
   });
 });

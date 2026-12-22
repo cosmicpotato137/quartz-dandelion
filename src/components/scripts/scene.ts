@@ -4,9 +4,9 @@
 // smoothing, glow, link width, arrows) are fixed in pixels, so they look the same wherever the lens
 // makes nodes bigger or smaller.
 
-import { mixRgb, type RGB } from "./color";
+import { mixRgb, mixRgbInto, type RGB } from "./color";
 import { distanceOutside, labelRange, project, visibility, type Lens } from "./lens";
-import { clamp, smoothstep } from "./math";
+import { clamp, lerp, smoothstep } from "./math";
 import { textAlpha } from "./obsidian";
 
 /** A growable Float32Array of fixed-size instance records. */
@@ -272,7 +272,7 @@ export function pullWeights(
   if (!(radius > 0)) return out;
   for (const n of nodes) {
     if (n.screen.visibility <= HIDDEN) continue;
-    const gap = Math.hypot(n.screen.x - x, n.screen.y - y) - n.sim.radius * n.screen.scale;
+    const gap = Math.hypot(n.screen.x - x, n.screen.y - y) - radiusOf(n);
     if (gap >= radius) continue;
     out.set(n.sim.id, 1 - smoothstep(0, radius, gap));
   }
@@ -330,10 +330,35 @@ function highlightOf(item: RenderNode | RenderLink): number {
   return item.highlight === undefined ? (item.active ? 1 : 0) : smoothstep(0, 1, item.highlight);
 }
 
+/** Node `n`'s radius on screen, in pixels. */
+function radiusOf(n: RenderNode): number {
+  return n.sim.radius * n.screen.scale;
+}
+
 /** Whether screen point (sx, sy) is on visible node `n`, give or take a few pixels of slack. */
 function isOver(n: RenderNode, sx: number, sy: number): boolean {
   if (n.screen.visibility < 0.5) return false;
-  return Math.hypot(sx - n.screen.x, sy - n.screen.y) < n.sim.radius * n.screen.scale + 4;
+  return Math.hypot(sx - n.screen.x, sy - n.screen.y) < radiusOf(n) + 4;
+}
+
+/** The node closest to screen point (sx, sy) of those it is over that pass `accept`, or null. */
+function closestOver(
+  nodes: RenderNode[],
+  sx: number,
+  sy: number,
+  accept: (n: RenderNode) => boolean = () => true,
+): RenderNode | null {
+  let closest: RenderNode | null = null;
+  let closestDist = Infinity;
+  for (const n of nodes) {
+    if (!accept(n) || !isOver(n, sx, sy)) continue;
+    const dist = Math.hypot(sx - n.screen.x, sy - n.screen.y);
+    if (dist < closestDist) {
+      closest = n;
+      closestDist = dist;
+    }
+  }
+  return closest;
 }
 
 /**
@@ -348,17 +373,7 @@ export function hitTest(
   held: RenderNode | null = null,
 ): RenderNode | null {
   if (held && isOver(held, sx, sy)) return held;
-  let closest: RenderNode | null = null;
-  let closestDist = Infinity;
-  for (const n of nodes) {
-    if (!isOver(n, sx, sy)) continue;
-    const dist = Math.hypot(sx - n.screen.x, sy - n.screen.y);
-    if (dist < closestDist) {
-      closest = n;
-      closestDist = dist;
-    }
-  }
-  return closest;
+  return closestOver(nodes, sx, sy);
 }
 
 /** Distance from point (px, py) to the segment from (ax, ay) to (bx, by). */
@@ -417,17 +432,7 @@ export function hoverTarget(
   ) {
     return hitTest(nodes, sx, sy, held);
   }
-  let closest: RenderNode | null = null;
-  let closestDist = Infinity;
-  for (const n of nodes) {
-    if (!n.active || n === held || !isOver(n, sx, sy)) continue;
-    const dist = Math.hypot(sx - n.screen.x, sy - n.screen.y);
-    if (dist < closestDist) {
-      closest = n;
-      closestDist = dist;
-    }
-  }
-  return closest ?? held;
+  return closestOver(nodes, sx, sy, (n) => n.active && n !== held) ?? held;
 }
 
 export interface SceneInput {
@@ -451,16 +456,9 @@ export interface SceneInput {
   hoverAmount?: number;
 }
 
-function put3(d: Float32Array, o: number, c: RGB) {
-  d[o] = c[0];
-  d[o + 1] = c[1];
-  d[o + 2] = c[2];
-}
-
 export function buildScene(input: SceneInput, scene: Scene = createScene()): Scene {
   const { nodes, links, hoveredId, options: opts, palette } = input;
   const hover = clamp(input.hoverAmount ?? (hoveredId !== null ? 1 : 0), 0, 1);
-  const radiusOf = (n: RenderNode) => n.sim.radius * n.screen.scale;
   // Anything highlighted at all, or about to be, is drawn in the highlight layer.
   const layerOf = (item: RenderNode | RenderLink) =>
     scene.layers[item.active || highlightOf(item) > HIDDEN ? HIGHLIGHT : BACKGROUND];
@@ -484,12 +482,13 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   // behind a hover.
   const restLinkColor = mixRgb(palette.lightgray, palette.light, restDim);
   const restArrowColor = mixRgb(palette.gray, palette.light, restDim);
-  const linkColor = (link: RenderLink) => mixRgb(restLinkColor, palette.gray, highlightOf(link));
-  const arrowColor = (link: RenderLink) => mixRgb(restArrowColor, palette.gray, highlightOf(link));
+  const putLinkColor = (d: Float32Array, o: number, link: RenderLink) =>
+    mixRgbInto(d, o, restLinkColor, palette.gray, highlightOf(link));
+  const putArrowColor = (d: Float32Array, o: number, link: RenderLink) =>
+    mixRgbInto(d, o, restArrowColor, palette.gray, highlightOf(link));
 
   if (opts.organic) {
     // Each layer's nodes and links merge into its own membrane.
-    const shade = (n: RenderNode) => mixRgb(n.stroke, palette.light, nodeDim(n));
     scene.membrane = {
       blend: BASE_BLEND_PX * opts.organicBlend,
       edgeWidth: Math.max(opts.linkThickness, 0.5) / 2,
@@ -513,7 +512,7 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       d[o + 4] = n.screen.y;
       d[o + 5] = r;
       d[o + 6] = r;
-      put3(d, o + 7, shade(n));
+      mixRgbInto(d, o + 7, n.stroke, palette.light, nodeDim(n));
       d[o + 10] = v;
       d[o + 11] = v;
     }
@@ -533,7 +532,7 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       // Where a link flares into its nodes.
       d[o + 5] = radiusOf(s) * 0.55;
       d[o + 6] = radiusOf(t) * 0.55;
-      put3(d, o + 7, linkColor(link));
+      putLinkColor(d, o + 7, link);
       // A link fades out along its length towards a node that is shrinking away.
       d[o + 10] = s.screen.visibility;
       d[o + 11] = t.screen.visibility;
@@ -553,7 +552,7 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
         d[o + 1] = link.source.screen.y;
         d[o + 2] = link.target.screen.x;
         d[o + 3] = link.target.screen.y;
-        put3(d, o + 4, linkColor(link));
+        putLinkColor(d, o + 4, link);
         d[o + 7] = v;
       }
     }
@@ -582,32 +581,25 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       d[o + 2] = ux;
       d[o + 3] = uy;
       d[o + 4] = size;
-      put3(d, o + 5, arrowColor(link));
+      putArrowColor(d, o + 5, link);
       d[o + 8] = v;
     }
   }
 
-  // The hovered node goes last, so none of its neighbours is drawn over it.
-  let hovered: RenderNode | null = null;
+  // The hovered node and its label go last, so none of its neighbours is drawn over them.
+  const hovered = hoveredId === null ? undefined : nodes.find((n) => n.sim.id === hoveredId);
   for (const n of nodes) {
-    if (n.sim.id === hoveredId) hovered = n;
-    else pushNode(layerOf(n).nodes, n, nodeDim(n), palette.light);
+    if (n !== hovered) pushNode(layerOf(n).nodes, n, nodeDim(n), palette.light);
   }
   if (hovered) pushNode(layerOf(hovered).nodes, hovered, nodeDim(hovered), palette.light);
 
   const labelOpacity = clamp(input.labelOpacity ?? 1, 0, 1);
   if (labelOpacity <= HIDDEN) return scene;
 
-  let hoveredNode: RenderNode | null = null;
   for (const n of nodes) {
-    if (n.sim.id === hoveredId) {
-      hoveredNode = n;
-      continue;
-    }
-    pushNodeLabel(scene, n, opts, hover, labelOpacity, input.bounds);
+    if (n !== hovered) pushNodeLabel(scene, n, opts, hover, labelOpacity, input.bounds);
   }
-  // The hovered label goes last, on top.
-  if (hoveredNode) pushNodeLabel(scene, hoveredNode, opts, hover, labelOpacity, input.bounds);
+  if (hovered) pushNodeLabel(scene, hovered, opts, hover, labelOpacity, input.bounds);
 
   return scene;
 }
@@ -616,15 +608,15 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
 function pushNode(buf: InstanceBuffer, n: RenderNode, dim: number, bg: RGB) {
   const v = n.screen.visibility;
   if (v <= HIDDEN) return;
-  const r = n.sim.radius * n.screen.scale;
+  const r = radiusOf(n);
   const o = buf.alloc();
   const d = buf.data;
   d[o] = n.screen.x;
   d[o + 1] = n.screen.y;
   d[o + 2] = r;
   d[o + 3] = n.shape;
-  put3(d, o + 4, dim > 0 ? mixRgb(n.fill, bg, dim) : n.fill);
-  put3(d, o + 7, dim > 0 ? mixRgb(n.stroke, bg, dim) : n.stroke);
+  mixRgbInto(d, o + 4, n.fill, bg, dim);
+  mixRgbInto(d, o + 7, n.stroke, bg, dim);
   d[o + 10] = r * n.strokeFactor;
   d[o + 11] = v;
 }
@@ -650,9 +642,9 @@ function pushNodeLabel(
     lit < 1 && hover < 1
       ? textAlpha(n.screen.scale, opts.textFadeThreshold) * n.screen.visibility * (1 - hover)
       : 0;
-  const alpha = n.screen.labelRange * opacity * (plainAlpha + (1 - plainAlpha) * lit);
+  const alpha = n.screen.labelRange * opacity * lerp(plainAlpha, 1, lit);
   if (alpha <= HIDDEN) return;
-  const scale = lit > 0 ? plainScale + (Math.max(plainScale, 1) - plainScale) * lit : plainScale;
+  const scale = lit > 0 ? lerp(plainScale, Math.max(plainScale, 1), lit) : plainScale;
   pushLabel(scene, n, scale, alpha, bounds);
 }
 
@@ -667,7 +659,7 @@ function pushLabel(
   if (!rect || rect.w <= 0) return;
   const w = rect.w * scale;
   const h = rect.h * scale;
-  const r = n.sim.radius * n.screen.scale;
+  const r = radiusOf(n);
   // Centred under the node.
   let x = n.screen.x - w / 2;
   let y = n.screen.y + r + 5 * scale;

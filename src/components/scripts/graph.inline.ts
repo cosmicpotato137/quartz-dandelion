@@ -91,6 +91,16 @@ import {
     });
   }
 
+  // Replaces a graph with a short centred message, when it can't be drawn.
+  function showMessage(graph, text) {
+    graph.textContent = text;
+    graph.style.display = "flex";
+    graph.style.alignItems = "center";
+    graph.style.justifyContent = "center";
+    graph.style.color = "var(--gray)";
+    graph.style.fontSize = "0.9rem";
+  }
+
   loadScript("https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js")
     .then(function () {
       initGraph();
@@ -99,12 +109,7 @@ import {
       console.error("[Graph] Failed to load libraries:", err);
       var containers = document.querySelectorAll(".graph-container");
       for (var i = 0; i < containers.length; i++) {
-        containers[i].textContent = "Graph could not load. Check your network connection.";
-        containers[i].style.display = "flex";
-        containers[i].style.alignItems = "center";
-        containers[i].style.justifyContent = "center";
-        containers[i].style.color = "var(--gray)";
-        containers[i].style.fontSize = "0.9rem";
+        showMessage(containers[i], "Graph could not load. Check your network connection.");
       }
     });
 
@@ -160,10 +165,7 @@ import {
       // A toggle button keeps one label; aria-pressed says whether tags are currently hidden.
       button.setAttribute("aria-label", "Hide tags");
       button.title = hidden ? "Show tags" : "Hide tags";
-      button.addEventListener("click", function (e) {
-        // Re-rendering detaches this button, so the document click handler would no longer see the
-        // click as inside the global graph and would close it.
-        e.stopPropagation();
+      button.addEventListener("click", function () {
         setHideTags(!hideTagsState);
         rerenderAll();
       });
@@ -219,14 +221,6 @@ import {
           setTimeout(resolve, 1500);
         }),
       ]);
-    }
-
-    function showMessage(graph, text) {
-      graph.textContent = text;
-      graph.style.display = "flex";
-      graph.style.alignItems = "center";
-      graph.style.justifyContent = "center";
-      graph.style.fontSize = "0.9rem";
     }
 
     async function renderGraph(graph, fullSlug, renderGeneration) {
@@ -355,7 +349,7 @@ import {
 
       var renderer = null;
       try {
-        renderer = createRenderer(canvas, width, height, dpr);
+        renderer = createRenderer(canvas, width, height, dpr, sceneOptions.organic);
       } catch (err) {
         console.error("[Graph] Could not set up WebGL2:", err);
       }
@@ -485,16 +479,14 @@ import {
       };
       // Where the focus lens is heading (the pointer). Outside the canvas, the magnification dips
       // below 1 so the lens contracts the graph towards the mouse, from nothing `lensReach` pixels
-      // away to `lensPull` at the edge (`pullMag`, eased towards `pullTarget`). Inside, it's
-      // `magnification`. `inside` runs from 0 to 1 over `lensTransition` ms as the mouse crosses
-      // the edge, and `strength`, its eased value, crossfades the two (`lens.mix`); link pulls
+      // away to `lensPull` at the edge (`lens.magnification`, eased towards `pullTarget`). Inside,
+      // it's `magnification`. `inside` runs from 0 to 1 over `lensTransition` ms as the mouse
+      // crosses the edge, and its eased value crossfades the two (`lens.mix.amount`); link pulls
       // follow it too.
       var lensTarget = [width / 2, height / 2];
-      var pullMag = 1;
       var pullTarget = 1;
       var inside = lensMode === "focus" ? 0 : 1;
       var insideTarget = inside;
-      var strength = inside;
       // Links near the lens get shorter rest lengths, more the closer the lens is to either end.
       var pullWeightMap = new Map();
       // The rest lengths the link force is using, by link index.
@@ -504,6 +496,8 @@ import {
       var nextRestLengths = restLengths.slice();
       // Set whenever nodes or the lens may have moved, so the pull weights need recomputing.
       var pullStale = true;
+      // Whether every rest length is the plain link distance, as it is with no pull.
+      var restAtBase = true;
       var fit = { k: 1, x: width / 2, y: height / 2 };
       var firstFrame = true;
       // Scroll lens: the world point at the centre. Null follows the current page (or the middle of
@@ -537,7 +531,14 @@ import {
         return clamp(Math.min(fitX, fitY, 1) * scale, MIN_ZOOM, MAX_ZOOM);
       }
 
+      // The fit for the nodes where they are now; null until next needed after any of them move.
+      var cachedTargetFit = null;
       function targetFit() {
+        if (!cachedTargetFit) cachedTargetFit = computeTargetFit();
+        return cachedTargetFit;
+      }
+
+      function computeTargetFit() {
         var b = graphBounds();
         if (!isFinite(b.minX)) return { k: 1, x: width / 2, y: height / 2 };
         if (lensMode === "focus") {
@@ -572,6 +573,10 @@ import {
       function stepView(dt) {
         // Easing is per 60 fps frame, so the lens feels the same at any frame rate.
         var e = firstFrame ? 1 : 1 - Math.pow(1 - lensEase, dt / (1000 / 60));
+        // Crossing the edge plays a fixed-length transition rather than chasing the mouse, so the
+        // pull outside always turns into the lens inside (and back) at the same pace. Labels fade
+        // in and out at the same pace.
+        var step = firstFrame ? 1 : dt / lensTransition;
         var moved = false;
         if (firstFrame) {
           fit = targetFit();
@@ -604,33 +609,25 @@ import {
           var ec = dragged ? 1 : e;
           var lx = lerp(lens.cx, c[0], ec);
           var ly = lerp(lens.cy, c[1], ec);
-          var pm = lerp(pullMag, pullTarget, e);
+          var pm = lerp(lens.magnification, pullTarget, e);
           if (Math.abs(pm - pullTarget) < 1e-3) pm = pullTarget;
-          // Crossing the edge plays a fixed-length transition rather than chasing the mouse, so
-          // the pull outside always turns into the lens inside (and back) at the same pace.
-          var step = firstFrame || !(lensTransition > 0) ? 1 : dt / lensTransition;
-          var ni =
-            insideTarget > inside
-              ? Math.min(insideTarget, inside + step)
-              : Math.max(insideTarget, inside - step);
+          var ni = approach(inside, insideTarget, step);
           if (
             Math.abs(lx - lens.cx) > 0.01 ||
             Math.abs(ly - lens.cy) > 0.01 ||
             ni !== inside ||
-            pm !== pullMag
+            pm !== lens.magnification
           ) {
             moved = true;
           }
           lens.cx = lx;
           lens.cy = ly;
-          pullMag = pm;
           inside = ni;
-          strength = smoothstep(0, 1, inside);
           // Crossfade the two lenses' layouts, rather than their magnifications: passing the
           // magnification through 1 would shrink the nodes the pull enlarged before the lens grew
           // them again.
-          lens.magnification = pullMag;
-          lens.mix.amount = strength;
+          lens.magnification = pm;
+          lens.mix.amount = smoothstep(0, 1, inside);
         } else if (!pointer && (velocity[0] !== 0 || velocity[1] !== 0)) {
           // Momentum after a fling, slowing down like a scroll view.
           panBy(velocity[0] * dt, velocity[1] * dt);
@@ -641,11 +638,7 @@ import {
           moved = true;
         }
         var labelsTarget = !canHover || mouseOver || pointer ? 1 : 0;
-        var labelStep = firstFrame || !(lensTransition > 0) ? 1 : dt / lensTransition;
-        var nl =
-          labelsTarget > labelsShown
-            ? Math.min(labelsTarget, labelsShown + labelStep)
-            : Math.max(labelsTarget, labelsShown - labelStep);
+        var nl = approach(labelsShown, labelsTarget, step);
         if (nl !== labelsShown) moved = true;
         labelsShown = nl;
         firstFrame = false;
@@ -692,6 +685,16 @@ import {
         dirty = true;
       };
 
+      // The RenderNode being hovered, or null.
+      function hoveredNode() {
+        return hoveredNodeId !== null ? renderById.get(hoveredNodeId) || null : null;
+      }
+
+      // Wakes the physics to at least `alpha`.
+      function warm(alpha) {
+        if (simulation.alpha() < alpha) simulation.alpha(alpha);
+      }
+
       // Pins the dragged node, or else the hovered one, and keeps the physics warm while either
       // lasts: like Obsidian, a held node reheats it less than full strength. Either way the
       // hovered group gathers around `focusPoint`. A hover simulates that group apart from the
@@ -699,7 +702,7 @@ import {
       // pull the rest of the graph along after the group. Call after changing `dragged`,
       // `hoveredNodeId` or `focusPoint`.
       function syncPhysics() {
-        var hovered = hoveredNodeId !== null ? renderById.get(hoveredNodeId) : null;
+        var hovered = hoveredNode();
         var pin = dragged || (hovered ? hovered.sim : null);
         if (pinned && pinned !== pin) {
           pinned.fx = null;
@@ -723,13 +726,13 @@ import {
         // rest only against the rest) unless a node is being dragged.
         activeIds = applyHover(renderNodes, renderLinks, newHoveredId);
         // The hovered group gathers around the hovered node, wherever the mouse goes after.
-        var hovered = newHoveredId !== null ? renderById.get(newHoveredId) : null;
+        var hovered = hoveredNode();
         focusPoint =
           hovered && isFinite(hovered.sim.x) && isFinite(hovered.sim.y)
             ? [hovered.sim.x, hovered.sim.y]
             : null;
         syncPhysics();
-        simulation.alpha(Math.max(simulation.alpha(), 0.2));
+        warm(0.2);
         pullStale = true;
         canvas.style.cursor = newHoveredId !== null ? "pointer" : "";
         dirty = true;
@@ -761,6 +764,7 @@ import {
           if (n.fx != null) n.fx += dx;
           if (n.fy != null) n.fy += dy;
         }
+        cachedTargetFit = null;
         if (focusPoint) {
           focusPoint = [focusPoint[0] + dx, focusPoint[1] + dy];
           simulation.focusCentre(focusPoint);
@@ -785,15 +789,13 @@ import {
       // The node under p. The hovered node keeps the hover for as long as the pointer is on it, so
       // a neighbour drifting under the pointer can't take it over.
       function pickNode(p) {
-        var held = hoveredNodeId !== null ? renderById.get(hoveredNodeId) || null : null;
-        return hitTest(renderNodes, p[0], p[1], held);
+        return hitTest(renderNodes, p[0], p[1], hoveredNode());
       }
 
       // The node to hover with the mouse at p: as pickNode, except that the hover stays put while
       // the mouse is near one of its highlighted links, passing only to a neighbour it reaches.
       function hoverIdAt(p) {
-        var held = hoveredNodeId !== null ? renderById.get(hoveredNodeId) || null : null;
-        var hit = hoverTarget(renderNodes, renderLinks, p[0], p[1], held, hoverLinkSlack);
+        var hit = hoverTarget(renderNodes, renderLinks, p[0], p[1], hoveredNode(), hoverLinkSlack);
         return hit ? hit.sim.id : null;
       }
 
@@ -826,7 +828,7 @@ import {
           if (hit && enableDrag) {
             dragged = hit.sim;
             syncPhysics();
-            simulation.alpha(Math.max(simulation.alpha(), 0.3));
+            warm(0.3);
           }
         }
         updateHoverInfo(hit ? hit.sim.id : null);
@@ -862,13 +864,8 @@ import {
         if (Math.hypot(p[0] - pointer.start[0], p[1] - pointer.start[1]) > 6) pointer.moved = true;
 
         if (lensMode === "focus") {
+          // A dragged node is moved to the pointer by the frame loop, through the lens as it is then.
           lensTarget = p;
-          if (dragged) {
-            // Keep the held node under the pointer, wherever the lens has put things.
-            var w = screenToWorld(p[0], p[1]);
-            dragged.fx = w[0];
-            dragged.fy = w[1];
-          }
         } else if (pointer.moved) {
           panBy(dx, dy);
           // Smoothed pointer velocity, in pixels per millisecond, for the fling.
@@ -990,7 +987,10 @@ import {
         if (!pullStale) return;
         pullStale = false;
         // While hovering, only the hovered node's links are pulled in, and harder.
-        var amount = hoveredNodeId !== null ? hoverLinkPull : linkPull * strength;
+        var amount =
+          hoveredNodeId !== null ? hoverLinkPull : linkPull * (lens.mix ? lens.mix.amount : 1);
+        // No pull, and none left to undo: every link is already at its plain length.
+        if (amount === 0 && restAtBase) return;
         pullWeightMap.clear();
         if (hoveredNodeId !== null) {
           pullWeightMap.set(hoveredNodeId, 1);
@@ -1015,13 +1015,14 @@ import {
         var swap = restLengths;
         restLengths = nextRestLengths;
         nextRestLengths = swap;
+        restAtBase = amount === 0;
         // D3 caches rest lengths when they're set, so hand it the new ones.
         linkSpring.distance(function (_link, index) {
           return restLengths[index];
         });
         // Wake the physics just enough for the springs to follow. Repulsion, centering and
         // collision then rebalance the layout around the new lengths.
-        if (simulation.alpha() < PULL_ALPHA) simulation.alpha(PULL_ALPHA);
+        warm(PULL_ALPHA);
       }
 
       // One loop: step the physics, place everything through the fit and lens, build the frame's
@@ -1048,10 +1049,11 @@ import {
           var moved = Math.hypot(w[0] - dragged.x, w[1] - dragged.y);
           if (moved > DRAG_WAKE_PIXELS / Math.max(fit.k, 1e-9)) {
             settleStart = lastTime;
-            simulation.alpha(Math.max(simulation.alpha(), 0.3));
+            warm(0.3);
           }
           dragged.fx = dragged.x = w[0];
           dragged.fy = dragged.y = w[1];
+          cachedTargetFit = null;
           focusPoint = [w[0], w[1]];
           simulation.focusCentre(focusPoint);
           dirty = true;
@@ -1074,6 +1076,7 @@ import {
         }
         if (!still && simulation.alpha() >= simulation.alphaMin()) {
           simulation.tick();
+          cachedTargetFit = null;
           dirty = true;
           pullStale = true;
         }
@@ -1122,6 +1125,8 @@ import {
     var localCleanups = [];
     var globalCleanups = [];
     var currentRenderGeneration = 0;
+    // Bumped whenever the global graphs are torn down, so a render still in flight is stopped too.
+    var globalGeneration = 0;
 
     function cleanupLocal() {
       for (var i = 0; i < localCleanups.length; i++) {
@@ -1131,6 +1136,7 @@ import {
     }
 
     function cleanupGlobal() {
+      globalGeneration++;
       for (var i = 0; i < globalCleanups.length; i++) {
         globalCleanups[i]();
       }
@@ -1142,6 +1148,17 @@ import {
     var documentClickHandler = null;
     var documentKeydownHandler = null;
     var iconClickHandler = null;
+
+    // Whether `e` was dispatched through an element matching `selector`. The path is fixed when the
+    // event is dispatched, so a click that re-renders the graph (detaching its target, such as the
+    // tag toggle) still counts as inside it.
+    function clickedWithin(e, selector) {
+      var path = e.composedPath ? e.composedPath() : [e.target];
+      for (var i = 0; i < path.length; i++) {
+        if (path[i].matches && path[i].matches(selector)) return true;
+      }
+      return false;
+    }
 
     function hideGlobalGraph() {
       cleanupGlobal();
@@ -1165,6 +1182,7 @@ import {
 
     function showGlobalGraph() {
       cleanupGlobal();
+      var generation = globalGeneration;
       var currentSlug = getSlugFromUrl();
       for (var i = 0; i < globalContainers.length; i++) {
         var container = globalContainers[i];
@@ -1179,7 +1197,9 @@ import {
           (function (gc) {
             renderGraph(gc, currentSlug, undefined)
               .then(function (cleanup) {
-                globalCleanups.push(cleanup);
+                // Closed (or reopened) while rendering: this graph is no longer wanted.
+                if (generation !== globalGeneration) cleanup();
+                else globalCleanups.push(cleanup);
               })
               .catch(function (err) {
                 console.error("[Graph] Global render error:", err);
@@ -1245,12 +1265,11 @@ import {
         document.removeEventListener("click", documentClickHandler);
       }
       documentClickHandler = function (e) {
-        if (anyGlobalGraphActive()) {
-          var inContainer = e.target.closest(".global-graph-container");
-          var inIcon = e.target.closest(".global-graph-icon");
-          if (!inContainer && !inIcon) {
-            hideGlobalGraph();
-          }
+        if (
+          anyGlobalGraphActive() &&
+          !clickedWithin(e, ".global-graph-container, .global-graph-icon")
+        ) {
+          hideGlobalGraph();
         }
       };
       document.addEventListener("click", documentClickHandler);
