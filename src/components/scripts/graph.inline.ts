@@ -6,21 +6,45 @@ import {
   simplifySlug,
   resolveBasePath,
 } from "@quartz-community/utils";
+import { parseRgb } from "./color";
+import { buildLabelAtlas } from "./labels";
+import { buildGraphModel, createSimulation, pulledLinkDistance } from "./layout";
+import { clamp, lerp, smoothstep } from "./math";
 import {
-  clamp,
   defaultDisplayOptions,
   defaultForceOptions,
-  nodeRadius,
-  nodeScale,
   repelStrength,
   sliderToStrength,
-  textAlpha,
 } from "./obsidian";
+import { clampCentre, distanceOutside, lensStrength, unproject } from "./lens";
+import { createRenderer } from "./renderer";
+import {
+  SHAPE_DIAMOND,
+  SHAPE_DISC,
+  applyHover,
+  buildScene,
+  createScene,
+  hitTest,
+  labelScale,
+  layoutNodeScale,
+  projectNodes,
+  pullWeights,
+} from "./scene";
+
+// The graph runs in two stages each frame. Compute: the graph model (layout.ts), a d3-force physics
+// step, then fit + lens placement (lens.ts) and flat instance buffers in screen pixels (scene.ts).
+// Render: one WebGL2 canvas (renderer.ts). D3 is only used for the physics.
 
 (function () {
-  // Obsidian's zoom range.
+  // Limits on how far the layout is scaled to fit the canvas (Obsidian's zoom range).
   var MIN_ZOOM = 1 / 128;
   var MAX_ZOOM = 8;
+  // Link pull: rest lengths are only updated once one moves by this fraction of the link distance,
+  // and each update warms the simulation to at least this alpha so the springs can follow.
+  var PULL_TOLERANCE = 0.01;
+  var PULL_ALPHA = 0.1;
+  // Hover pulls the hovered node's links in this much harder than merely passing close to a node.
+  var HOVER_PULL_FACTOR = 1.8;
 
   function numberOr(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
@@ -49,10 +73,7 @@ import {
     });
   }
 
-  Promise.all([
-    loadScript("https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"),
-    loadScript("https://cdn.jsdelivr.net/npm/pixi.js@8/dist/pixi.js"),
-  ])
+  loadScript("https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js")
     .then(function () {
       initGraph();
     })
@@ -71,14 +92,65 @@ import {
 
   function initGraph() {
     var d3 = window.d3;
-    var PIXI = window.PIXI;
 
-    if (!d3 || !PIXI) {
+    if (!d3) {
       console.error("[Graph] Libraries not loaded");
       return;
     }
 
     var localStorageKey = "graph-visited";
+
+    // The "hide tags" toggle is shared by every graph on the site and remembered between visits.
+    var hideTagsStorageKey = "graph-hide-tags";
+    var hideTagsState = false;
+    try {
+      hideTagsState = localStorage.getItem(hideTagsStorageKey) === "true";
+    } catch (err) {
+      // Storage can be unavailable (e.g. private mode): the toggle then lasts until the next load.
+    }
+
+    function setHideTags(hide) {
+      hideTagsState = hide;
+      try {
+        localStorage.setItem(hideTagsStorageKey, hide ? "true" : "false");
+      } catch (err) {
+        // See above.
+      }
+    }
+
+    // Recompute every graph on the page, e.g. after the tag toggle changes what they contain.
+    function rerenderAll() {
+      renderLocal();
+      if (anyGlobalGraphActive()) {
+        showGlobalGraph();
+      }
+    }
+
+    var tagIconSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>' +
+      '<line x1="7" y1="7" x2="7.01" y2="7"/>' +
+      '<line class="graph-tags-toggle-slash" x1="3" y1="21" x2="21" y2="3"/></svg>';
+
+    function addTagToggle(graph, hidden) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "graph-tags-toggle";
+      button.innerHTML = tagIconSvg;
+      button.setAttribute("aria-pressed", hidden ? "true" : "false");
+      // A toggle button keeps one label; aria-pressed says whether tags are currently hidden.
+      button.setAttribute("aria-label", "Hide tags");
+      button.title = hidden ? "Show tags" : "Hide tags";
+      button.addEventListener("click", function (e) {
+        // Re-rendering detaches this button, so the document click handler would no longer see the
+        // click as inside the global graph and would close it.
+        e.stopPropagation();
+        setHideTags(!hideTagsState);
+        rerenderAll();
+      });
+      graph.appendChild(button);
+    }
 
     // Written by the GraphExternalLinks emitter. Fetched once, and only if a graph shows them.
     var externalLinksData = null;
@@ -106,7 +178,7 @@ import {
       localStorage.setItem(localStorageKey, JSON.stringify(Array.from(visited)));
     }
 
-    // Resolves CSS color values containing calc()/var() that PixiJS cannot parse.
+    // Resolves CSS color values containing calc()/var() into rgb() strings.
     // Uses a temp DOM element so the browser's CSS engine evaluates the expression.
     function resolveColor(value, fallback) {
       if (!value) return fallback;
@@ -120,55 +192,74 @@ import {
       return resolved || fallback;
     }
 
+    // Labels are rasterised once, so wait (briefly) for the body font rather than baking in a fallback.
+    function waitForFont(font) {
+      if (!document.fonts || !document.fonts.load) return Promise.resolve();
+      return Promise.race([
+        document.fonts.load(font).catch(function () {}),
+        new Promise(function (resolve) {
+          setTimeout(resolve, 1500);
+        }),
+      ]);
+    }
+
+    function showMessage(graph, text) {
+      graph.textContent = text;
+      graph.style.display = "flex";
+      graph.style.alignItems = "center";
+      graph.style.justifyContent = "center";
+      graph.style.fontSize = "0.9rem";
+    }
+
     async function renderGraph(graph, fullSlug, renderGeneration) {
       var slug = simplifySlug(fullSlug);
       if (slug === "") slug = "index";
       var visited = getVisited();
       removeAllChildren(graph);
 
-      if (renderGeneration !== undefined && renderGeneration !== currentRenderGeneration) {
-        console.log("[Graph] Stale render, skipping");
-        return function () {};
+      function isStale() {
+        return renderGeneration !== undefined && renderGeneration !== currentRenderGeneration;
       }
+      if (isStale()) return function () {};
 
       var config = JSON.parse(graph.dataset["cfg"] || "{}");
       var display = config.display || {};
       var forces = config.forces || {};
       var enableDrag = config.drag;
-      var enableZoom = config.zoom;
-      var depth = config.depth;
       var scale = numberOr(config.scale, 1);
       var fontSize = numberOr(config.fontSize, 0.6);
-      var removeTags = config.removeTags || [];
-      var showTags = config.showTags;
-      var showExternalLinks = config.showExternalLinks !== false;
-      var focusOnHover = config.focusOnHover;
+      var focusOnHover = !!config.focusOnHover;
 
-      var showArrows =
-        typeof display.arrows === "boolean" ? display.arrows : defaultDisplayOptions.arrows;
-      var textFadeThreshold = numberOr(
-        display.textFadeThreshold,
-        defaultDisplayOptions.textFadeThreshold,
-      );
-      var nodeSize = Math.max(0, numberOr(display.nodeSize, defaultDisplayOptions.nodeSize));
-      var linkThickness = Math.max(
-        0,
-        numberOr(display.linkThickness, defaultDisplayOptions.linkThickness),
-      );
+      // Display and force settings, falling back to the defaults for missing or mistyped values.
+      function displayNumber(name, min = -Infinity, max = Infinity) {
+        return clamp(numberOr(display[name], defaultDisplayOptions[name]), min, max);
+      }
+      function displayBool(name) {
+        return typeof display[name] === "boolean" ? display[name] : defaultDisplayOptions[name];
+      }
+      function forceNumber(name) {
+        return numberOr(forces[name], defaultForceOptions[name]);
+      }
 
-      var centreStrength = sliderToStrength(
-        numberOr(forces.centreForce, defaultForceOptions.centreForce),
-      );
-      var chargeStrength = repelStrength(
-        numberOr(forces.repelForce, defaultForceOptions.repelForce),
-      );
-      var linkStrength = sliderToStrength(
-        numberOr(forces.linkForce, defaultForceOptions.linkForce),
-      );
-      var linkDistance = Math.max(
-        0,
-        numberOr(forces.linkDistance, defaultForceOptions.linkDistance),
-      );
+      var sceneOptions = {
+        organic: displayBool("organic"),
+        organicBlend: displayNumber("organicBlend", 0.05, 10),
+        organicGlow: displayNumber("organicGlow", 0, 1),
+        linkThickness: displayNumber("linkThickness", 0),
+        arrows: displayBool("arrows"),
+        textFadeThreshold: displayNumber("textFadeThreshold"),
+        focusOnHover: focusOnHover,
+      };
+
+      // Labels are rasterised with the body font, so start loading it alongside the data.
+      var styles = getComputedStyle(document.documentElement);
+      var bodyFont = styles.getPropertyValue("--bodyFont").trim() || "sans-serif";
+      var fontPx = fontSize * 15;
+      var fontReady = waitForFont(fontPx + "px " + bodyFont);
+      var externalReady =
+        config.showExternalLinks !== false ? getExternalLinks() : Promise.resolve({});
+
+      // --- 1. Compute: the graph model, then the physics that positions it. ---
 
       var data;
       try {
@@ -182,256 +273,401 @@ import {
         return function () {};
       }
 
-      var externalRaw = {};
-      if (showExternalLinks) {
-        externalRaw = (await getExternalLinks()) || {};
-      }
+      var canToggleTags = !!config.showTags && config.tagToggle !== false;
+      var hideTags = canToggleTags && hideTagsState;
 
-      if (renderGeneration !== undefined && renderGeneration !== currentRenderGeneration) {
+      var externalRaw = (await externalReady) || {};
+      if (isStale()) return function () {};
+
+      var model = buildGraphModel({
+        data: data,
+        externalLinks: externalRaw,
+        slug: slug,
+        depth: config.depth,
+        showTags: !!config.showTags,
+        // Hidden tags are gone entirely: tag pages and links to them too, not just tag links.
+        hideTags: hideTags,
+        removeTags: config.removeTags || [],
+        nodeSize: displayNumber("nodeSize", 0),
+      });
+      var nodes = model.nodes;
+
+      var baseLinkDistance = Math.max(0, forceNumber("linkDistance"));
+      var simulation = createSimulation(d3, model, {
+        centreStrength: sliderToStrength(forceNumber("centreForce")),
+        chargeStrength: repelStrength(forceNumber("repelForce")),
+        linkStrength: sliderToStrength(forceNumber("linkForce")),
+        linkDistance: baseLinkDistance,
+      });
+      var linkSpring = simulation.force("link");
+      // Ticks are driven from the animation loop below, so layout and drawing share one frame.
+      simulation.stop();
+
+      // --- 2. Render: everything is drawn into a single WebGL2 canvas. ---
+
+      function themeColor(name, fallback) {
+        return parseRgb(resolveColor(styles.getPropertyValue(name).trim(), fallback));
+      }
+      var secondary = themeColor("--secondary", "#c792ea");
+      var tertiary = themeColor("--tertiary", "#82aaff");
+      var palette = {
+        gray: themeColor("--gray", "#6c6c6c"),
+        lightgray: themeColor("--lightgray", "#d4d4d4"),
+        dark: themeColor("--dark", "#1a1a1a"),
+        light: themeColor("--light", "#f5f5f5"),
+      };
+      await fontReady;
+      if (isStale()) {
+        simulation.stop();
         return function () {};
       }
 
       var width = graph.offsetWidth;
-      var height = Math.max(graph.offsetHeight, 250);
+      // The size comes from the stylesheet or the width/height options; 250px only if the box has none.
+      var height = graph.offsetHeight || 250;
+      var dpr = window.devicePixelRatio || 1;
 
-      var links = [];
-      var linkKeys = new Set();
-      var allTags = [];
-      var validLinks = new Set(data.keys());
+      var canvas = document.createElement("canvas");
+      canvas.style.display = "block";
+      canvas.style.touchAction = "none";
+      graph.appendChild(canvas);
 
-      function addLink(source, target) {
-        var linkKey = source + "\n" + target;
-        if (source === target || linkKeys.has(linkKey)) return;
-        linkKeys.add(linkKey);
-        links.push({ source: source, target: target });
+      var renderer = null;
+      try {
+        renderer = createRenderer(canvas, width, height, dpr);
+      } catch (err) {
+        console.error("[Graph] Could not set up WebGL2:", err);
       }
-
-      data.forEach(function (details, source) {
-        var outgoing = details.links || [];
-        for (var i = 0; i < outgoing.length; i++) {
-          var dest = simplifySlug(outgoing[i]);
-          if (validLinks.has(dest)) {
-            addLink(source, dest);
-          }
-        }
-
-        if (showTags) {
-          var tags = details.tags || [];
-          for (var i = 0; i < tags.length; i++) {
-            var tag = tags[i];
-            if (removeTags.indexOf(tag) === -1) {
-              var tagSlug = simplifySlug("tags/" + tag);
-              if (allTags.indexOf(tagSlug) === -1) {
-                allTags.push(tagSlug);
-              }
-              addLink(source, tagSlug);
-            }
-          }
-        }
-      });
-
-      // External links are keyed by their URL, which can never clash with a slug.
-      var externalTitles = new Map();
-      for (var extKey in externalRaw) {
-        var extSource = simplifySlug(extKey);
-        if (!validLinks.has(extSource)) continue;
-        var extLinks = externalRaw[extKey] || [];
-        for (var i = 0; i < extLinks.length; i++) {
-          var ext = extLinks[i];
-          if (!ext || typeof ext.url !== "string") continue;
-          if (!externalTitles.has(ext.url)) {
-            externalTitles.set(ext.url, ext.text || ext.url);
-          }
-          addLink(extSource, ext.url);
-        }
+      if (!renderer) {
+        simulation.stop();
+        canvas.remove();
+        showMessage(graph, "The graph needs WebGL2, which this browser doesn't support.");
+        return function () {};
       }
+      sceneOptions.organic = sceneOptions.organic && renderer.organicSupported;
+      if (canToggleTags) addTagToggle(graph, hideTags);
 
-      // Like Obsidian, node size reflects every link a note has, not just those in view.
-      var weights = new Map();
-      for (var i = 0; i < links.length; i++) {
-        weights.set(links[i].source, (weights.get(links[i].source) || 0) + 1);
-        weights.set(links[i].target, (weights.get(links[i].target) || 0) + 1);
-      }
+      var lensMode =
+        display.lens === "focus" || display.lens === "scroll"
+          ? display.lens
+          : window.matchMedia && window.matchMedia("(pointer: coarse)").matches
+            ? "scroll"
+            : "focus";
+      var magnification = displayNumber("lensMagnification", 1, 16);
+      var lensReach = displayNumber("lensReach", 0);
+      var lensPull = displayNumber("lensPull", 0, 0.9);
+      // The pull with the mouse right on the canvas edge, where it hands over to the lens.
+      var edgePull = lensReach > 0 ? 1 - lensPull : 1;
+      // Milliseconds the lens takes to blend between the pull outside and the lens inside.
+      var lensTransition = displayNumber("lensTransition", 0);
+      var linkPull = displayNumber("lensLinkPull", 0, 0.9);
+      var linkPullRadius = displayNumber("lensLinkPullRadius", 0);
+      var hoverLinkPull = Math.min(0.9, linkPull * HOVER_PULL_FACTOR);
+      var lensInset = displayNumber("lensInset", 0, Math.min(width, height) / 3);
+      var lensEffect = {
+        hideScale: displayNumber("lensHideScale", 0, 1),
+        labelRadius: displayNumber("lensLabelRadius", 0),
+      };
+      // Fraction of the way the lens moves towards its target each frame (at 60 fps).
+      var lensEase = 1 - displayNumber("lensSmoothing", 0, 0.95);
 
-      var neighbourhood = new Set();
-      if (depth >= 0) {
-        var queue = [slug];
-        var seen = new Set([slug]);
-        for (var d = 0; d <= depth && queue.length > 0; d++) {
-          var nextQueue = [];
-          for (var qi = 0; qi < queue.length; qi++) {
-            var cur = queue[qi];
-            neighbourhood.add(cur);
-            for (var li = 0; li < links.length; li++) {
-              var link = links[li];
-              if (link.source === cur && !seen.has(link.target)) {
-                seen.add(link.target);
-                nextQueue.push(link.target);
-              }
-              if (link.target === cur && !seen.has(link.source)) {
-                seen.add(link.source);
-                nextQueue.push(link.source);
-              }
-            }
-          }
-          queue = nextQueue;
-        }
-      } else {
-        validLinks.forEach(function (id) {
-          neighbourhood.add(id);
-        });
-        for (var i = 0; i < allTags.length; i++) {
-          neighbourhood.add(allTags[i]);
-        }
-        externalTitles.forEach(function (_text, url) {
-          neighbourhood.add(url);
-        });
-      }
+      var atlas = buildLabelAtlas(
+        nodes.map(function (n) {
+          return n.text;
+        }),
+        fontPx,
+        bodyFont,
+        dpr,
+        renderer.maxTextureSize,
+        labelScale(magnification * layoutNodeScale(2)),
+      );
+      renderer.setLabelAtlas(atlas.canvas);
 
-      // Positions are left unset so d3 lays the nodes out in a spiral around the centre.
-      var nodes = [];
-      var nodeMap = new Map();
-      neighbourhood.forEach(function (url) {
-        var isExternal = externalTitles.has(url);
-        var isTag = !isExternal && url.startsWith("tags/");
-        var text = isExternal
-          ? externalTitles.get(url)
-          : isTag
-            ? "#" + url.substring(5)
-            : data.get(url)?.title || url;
-        var nodeTags = isTag || isExternal ? [] : data.get(url)?.tags || [];
-        var node = {
-          id: url,
-          text: text,
-          tags: nodeTags,
-          external: isExternal,
-          radius: nodeRadius(weights.get(url) || 0, nodeSize),
+      var renderNodes = [];
+      var renderById = new Map();
+      var currentNode = null;
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i];
+        var color =
+          node.id === slug || node.external
+            ? secondary
+            : visited.has(node.id) || node.tag
+              ? tertiary
+              : palette.gray;
+        // Pages are solid circles, tags hollow circles, and external links hollow diamonds.
+        var hollow = node.tag || node.external;
+        var renderNode = {
+          sim: node,
+          screen: { x: 0, y: 0, scale: 1, visibility: 1, labelRange: 1 },
+          shape: node.external ? SHAPE_DIAMOND : SHAPE_DISC,
+          fill: hollow ? palette.light : color,
+          stroke: color,
+          strokeFactor: hollow ? 0.25 : 0,
+          label: atlas.rects[i],
+          active: false,
         };
-        nodes.push(node);
-        nodeMap.set(url, node);
+        renderNodes.push(renderNode);
+        renderById.set(node.id, renderNode);
+        if (node.id === slug) currentNode = node;
+      }
+      // Radii never change, so the largest one is fixed too.
+      var maxRadius = 0;
+      for (var j = 0; j < nodes.length; j++) maxRadius = Math.max(maxRadius, nodes[j].radius);
+
+      // Obsidian draws one line for a pair of notes that link to each other, but an arrow for each.
+      var renderLinks = model.links.map(function (link) {
+        var hasReverse = model.linkKeys.has(link.target.id + "\n" + link.source.id);
+        return {
+          source: renderById.get(link.source.id),
+          target: renderById.get(link.target.id),
+          drawLine: !(hasReverse && link.source.id.localeCompare(link.target.id) < 0),
+          active: false,
+        };
       });
 
-      var graphLinks = [];
-      for (var i = 0; i < links.length; i++) {
-        var link = links[i];
-        if (neighbourhood.has(link.source) && neighbourhood.has(link.target)) {
-          var sourceNode = nodeMap.get(link.source);
-          var targetNode = nodeMap.get(link.target);
-          if (sourceNode && targetNode) {
-            graphLinks.push({ source: sourceNode, target: targetNode });
-          }
-        }
-      }
+      // --- Lens: world -> layout (fit) -> screen (lens). ---
 
-      var styles = getComputedStyle(document.documentElement);
-      var secondary = resolveColor(styles.getPropertyValue("--secondary").trim(), "#c792ea");
-      var tertiary = resolveColor(styles.getPropertyValue("--tertiary").trim(), "#82aaff");
-      var gray = resolveColor(styles.getPropertyValue("--gray").trim(), "#6c6c6c");
-      var lightgray = resolveColor(styles.getPropertyValue("--lightgray").trim(), "#d4d4d4");
-      var dark = resolveColor(styles.getPropertyValue("--dark").trim(), "#1a1a1a");
-      var light = resolveColor(styles.getPropertyValue("--light").trim(), "#f5f5f5");
-      var bodyFont = styles.getPropertyValue("--bodyFont").trim() || "inherit";
-
-      var app = new PIXI.Application();
-      await app.init({
+      var lens = {
+        mode: lensMode,
         width: width,
         height: height,
-        antialias: true,
-        backgroundAlpha: 0,
-        resolution: window.devicePixelRatio || 1,
-        autoDensity: true,
-        eventMode: "static",
+        margin: lensInset,
+        cx: width / 2,
+        cy: height / 2,
+        magnification: lensMode === "focus" ? 1 : magnification,
+        // Focus lens: how far the pull outside has turned into the lens inside.
+        mix: lensMode === "focus" ? { magnification: magnification, amount: 0 } : null,
+      };
+      // Where the focus lens is heading (the pointer). Outside the canvas, the magnification dips
+      // below 1 so the lens contracts the graph towards the mouse, from nothing `lensReach` pixels
+      // away to `lensPull` at the edge (`pullMag`, eased towards `pullTarget`). Inside, it's
+      // `magnification`. `inside` runs from 0 to 1 over `lensTransition` ms as the mouse crosses
+      // the edge, and `strength`, its eased value, crossfades the two (`lens.mix`); link pulls
+      // follow it too.
+      var lensTarget = [width / 2, height / 2];
+      var pullMag = 1;
+      var pullTarget = 1;
+      var inside = lensMode === "focus" ? 0 : 1;
+      var insideTarget = inside;
+      var strength = inside;
+      // Links near the lens get shorter rest lengths, more the closer the lens is to either end.
+      var pullWeightMap = new Map();
+      // The rest lengths the link force is using, by link index.
+      var restLengths = model.links.map(function () {
+        return baseLinkDistance;
       });
+      var nextRestLengths = restLengths.slice();
+      // Set whenever nodes or the lens may have moved, so the pull weights need recomputing.
+      var pullStale = true;
+      var fit = { k: 1, x: width / 2, y: height / 2 };
+      var firstFrame = true;
+      // Scroll lens: the world point at the centre. Null follows the current page (or the middle of
+      // the graph) until the user drags.
+      var scrollFocus = null;
+      var velocity = [0, 0];
 
-      graph.appendChild(app.canvas);
-
-      var stage = new PIXI.Container();
-      app.stage.addChild(stage);
-
-      // Same forces as Obsidian's graph worker: x/y pull towards the centre, many-body repulsion
-      // between every node, link springs scaled from d3's degree-based default, and collision.
-      var linkSpring = d3.forceLink(graphLinks).distance(linkDistance);
-      var defaultLinkStrength = linkSpring.strength();
-      linkSpring.strength(function (l, i, all) {
-        return linkStrength * defaultLinkStrength(l, i, all);
-      });
-
-      var simulation = d3
-        .forceSimulation(nodes)
-        .force("charge", d3.forceManyBody().strength(chargeStrength).distanceMin(30))
-        .force("x", d3.forceX(0).strength(centreStrength))
-        .force("y", d3.forceY(0).strength(centreStrength))
-        .force("link", linkSpring)
-        .force(
-          "collide",
-          d3
-            .forceCollide(function (d) {
-              return Math.max(60, d.radius);
-            })
-            .strength(0.5),
-        );
-
-      var linkGfx = new PIXI.Graphics();
-      var arrowGfx = new PIXI.Graphics();
-      var nodesContainer = new PIXI.Container();
-      var labelsContainer = new PIXI.Container();
-      linkGfx.eventMode = "none";
-      arrowGfx.eventMode = "none";
-      labelsContainer.eventMode = "none";
-      stage.addChild(linkGfx);
-      stage.addChild(arrowGfx);
-      stage.addChild(nodesContainer);
-      stage.addChild(labelsContainer);
-
-      var nodeRenderData = [];
-      var linkRenderData = [];
-      var hoveredNodeId = null;
-      var dragStartTime = 0;
-      var dragging = false;
-      var dirty = true;
-      // Keep the whole graph in view while it settles, until the user pans, zooms or drags.
-      var autoFit = true;
-      var currentTransform = d3.zoomIdentity;
-      var zoomBehavior = null;
-      var canvasSelection = d3.select(app.canvas);
-
-      function nodeColor(d) {
-        var isCurrent = d.id === slug;
-        if (isCurrent) {
-          return secondary;
-        } else if (d.external) {
-          return secondary;
-        } else if (visited.has(d.id) || d.id.startsWith("tags/")) {
-          return tertiary;
-        } else {
-          return gray;
+      function graphBounds() {
+        var b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+        for (var i = 0; i < nodes.length; i++) {
+          var n = nodes[i];
+          if (n.x < b.minX) b.minX = n.x;
+          if (n.x > b.maxX) b.maxX = n.x;
+          if (n.y < b.minY) b.minY = n.y;
+          if (n.y > b.maxY) b.maxY = n.y;
         }
+        return b;
+      }
+
+      function defaultScrollFocus() {
+        if (currentNode && isFinite(currentNode.x)) return [currentNode.x, currentNode.y];
+        var b = graphBounds();
+        return isFinite(b.minX) ? [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2] : [0, 0];
+      }
+
+      /** Layout scale that fits bounds `b` inside the inset box, less `pad` pixels on each side. */
+      function fitInside(b, pad) {
+        var inner = 2 * (lensInset + Math.min(pad, Math.min(width, height) / 8));
+        var fitX = Math.max(width - inner, 1) / Math.max(b.maxX - b.minX, 1);
+        var fitY = Math.max(height - inner, 1) / Math.max(b.maxY - b.minY, 1);
+        return clamp(Math.min(fitX, fitY, 1) * scale, MIN_ZOOM, MAX_ZOOM);
+      }
+
+      function targetFit() {
+        var b = graphBounds();
+        if (!isFinite(b.minX)) return { k: 1, x: width / 2, y: height / 2 };
+        if (lensMode === "focus") {
+          // The whole graph fits inside the inset box; the lens only rearranges it. Fit the node
+          // centres first, then again leaving room for the nodes drawn at that size.
+          var k = fitInside(b, 0);
+          k = fitInside(b, maxRadius * layoutNodeScale(k));
+          return {
+            k: k,
+            x: width / 2 - (k * (b.minX + b.maxX)) / 2,
+            y: height / 2 - (k * (b.minY + b.maxY)) / 2,
+          };
+        }
+        // Scroll lens: size the layout so an average link spans about a quarter of the canvas at
+        // the centre. Bigger graphs extend past the edges, and are dragged into view.
+        var total = 0;
+        for (var i = 0; i < model.links.length; i++) {
+          var l = model.links[i];
+          total += Math.hypot(l.target.x - l.source.x, l.target.y - l.source.y);
+        }
+        var mean = model.links.length > 0 ? total / model.links.length : 100;
+        var ks = clamp(
+          ((0.25 * Math.min(width, height)) / (magnification * Math.max(mean, 1))) * scale,
+          MIN_ZOOM,
+          MAX_ZOOM,
+        );
+        var f = scrollFocus || defaultScrollFocus();
+        return { k: ks, x: width / 2 - ks * f[0], y: height / 2 - ks * f[1] };
+      }
+
+      /** Eases the fit and the lens towards their targets; true if anything moved. */
+      function stepView(dt) {
+        // Easing is per 60 fps frame, so the lens feels the same at any frame rate.
+        var e = firstFrame ? 1 : 1 - Math.pow(1 - lensEase, dt / (1000 / 60));
+        var moved = false;
+        if (firstFrame) {
+          fit = targetFit();
+          moved = true;
+        } else if (dragged || hoveredNodeId !== null) {
+          // Hold the fit while dragging or hovering, so focus forces don't zoom the node back out.
+        } else {
+          // In scroll mode the centre tracks the focus exactly, so dragging never lags.
+          var ease = 0.15;
+          var target = targetFit();
+          var k = lerp(fit.k, target.k, ease);
+          var nx, ny;
+          if (lensMode === "scroll") {
+            var f = scrollFocus || defaultScrollFocus();
+            nx = width / 2 - k * f[0];
+            ny = height / 2 - k * f[1];
+          } else {
+            nx = lerp(fit.x, target.x, ease);
+            ny = lerp(fit.y, target.y, ease);
+          }
+          moved =
+            Math.abs(k - fit.k) > fit.k * 1e-4 ||
+            Math.abs(nx - fit.x) > 0.01 ||
+            Math.abs(ny - fit.y) > 0.01;
+          fit = { k: k, x: nx, y: ny };
+        }
+
+        if (lensMode === "focus") {
+          var c = clampCentre(lens, lensTarget[0], lensTarget[1]);
+          var ec = dragged ? 1 : e;
+          var lx = lerp(lens.cx, c[0], ec);
+          var ly = lerp(lens.cy, c[1], ec);
+          var pm = lerp(pullMag, pullTarget, e);
+          if (Math.abs(pm - pullTarget) < 1e-3) pm = pullTarget;
+          // Crossing the edge plays a fixed-length transition rather than chasing the mouse, so
+          // the pull outside always turns into the lens inside (and back) at the same pace.
+          var step = firstFrame || !(lensTransition > 0) ? 1 : dt / lensTransition;
+          var ni =
+            insideTarget > inside
+              ? Math.min(insideTarget, inside + step)
+              : Math.max(insideTarget, inside - step);
+          if (
+            Math.abs(lx - lens.cx) > 0.01 ||
+            Math.abs(ly - lens.cy) > 0.01 ||
+            ni !== inside ||
+            pm !== pullMag
+          ) {
+            moved = true;
+          }
+          lens.cx = lx;
+          lens.cy = ly;
+          pullMag = pm;
+          inside = ni;
+          strength = smoothstep(0, 1, inside);
+          // Crossfade the two lenses' layouts, rather than their magnifications: passing the
+          // magnification through 1 would shrink the nodes the pull enlarged before the lens grew
+          // them again.
+          lens.magnification = pullMag;
+          lens.mix.amount = strength;
+        } else if (!pointer && (velocity[0] !== 0 || velocity[1] !== 0)) {
+          // Momentum after a fling, slowing down like a scroll view.
+          panBy(velocity[0] * dt, velocity[1] * dt);
+          var decay = Math.pow(0.94, dt / 16);
+          velocity[0] *= decay;
+          velocity[1] *= decay;
+          if (Math.hypot(velocity[0], velocity[1]) < 0.01) velocity = [0, 0];
+          moved = true;
+        }
+        firstFrame = false;
+        return moved;
+      }
+
+      /** Scroll lens: moves the graph by a screen-space delta, one to one at the centre. */
+      function panBy(dx, dy) {
+        if (!scrollFocus) scrollFocus = defaultScrollFocus();
+        var perPixel = 1 / (fit.k * magnification);
+        scrollFocus = [scrollFocus[0] - dx * perPixel, scrollFocus[1] - dy * perPixel];
+      }
+
+      /** The world point shown at a screen point. */
+      function screenToWorld(sx, sy) {
+        var u = unproject(lens, sx, sy);
+        return [(u[0] - fit.x) / fit.k, (u[1] - fit.y) / fit.k];
+      }
+
+      // --- Interaction: hover, node dragging (focus lens), graph dragging (scroll lens), taps. ---
+
+      var hoveredNodeId = null;
+      var dirty = true;
+      var pointer = null;
+      // The node being dragged with the focus lens.
+      var dragged = null;
+      // The node syncPhysics last pinned.
+      var pinned = null;
+      // Where the mouse last was over the canvas, in canvas pixels. While hovering, the hovered
+      // group is pulled towards the world point under it.
+      var mousePoint = null;
+      renderer.onRestored = function () {
+        dirty = true;
+      };
+
+      // Pins the dragged node, or else the hovered one, and keeps the physics warm while either
+      // lasts: like Obsidian, a held node reheats it less than full strength. Call after changing
+      // `dragged` or `hoveredNodeId`.
+      function syncPhysics() {
+        var hovered = hoveredNodeId !== null ? renderById.get(hoveredNodeId) : null;
+        var pin = dragged || (hovered ? hovered.sim : null);
+        if (pinned && pinned !== pin) {
+          pinned.fx = null;
+          pinned.fy = null;
+        }
+        if (pin && pin !== pinned) {
+          pin.fx = pin.x;
+          pin.fy = pin.y;
+        }
+        pinned = pin;
+        simulation.alphaTarget(dragged ? 0.3 : hovered ? 0.18 : 0);
       }
 
       function updateHoverInfo(newHoveredId) {
+        if (newHoveredId === hoveredNodeId) return;
         hoveredNodeId = newHoveredId;
+        syncPhysics();
+        // The hovered node and its direct neighbours are simulated only against each other, and
+        // the rest only against the rest.
+        simulation.isolate(applyHover(renderNodes, renderLinks, newHoveredId));
+        updateFocusCentre();
+        simulation.alpha(Math.max(simulation.alpha(), 0.2));
+        pullStale = true;
+        canvas.style.cursor = newHoveredId !== null ? "pointer" : "";
         dirty = true;
+      }
 
-        var hoveredNeighbours = new Set();
-        for (var i = 0; i < linkRenderData.length; i++) {
-          var linkData = linkRenderData[i].simulationData;
-          var isActive =
-            newHoveredId !== null &&
-            (linkData.source.id === newHoveredId || linkData.target.id === newHoveredId);
-          linkRenderData[i].active = isActive;
-          if (isActive) {
-            hoveredNeighbours.add(linkData.source.id);
-            hoveredNeighbours.add(linkData.target.id);
-          }
+      // Keep the hovered group's centre under the mouse. The fit is held while hovering, so this
+      // only moves when the mouse or the lens does.
+      function updateFocusCentre() {
+        if (hoveredNodeId === null || !mousePoint) {
+          simulation.focusCentre(null);
+          return;
         }
-
-        if (newHoveredId !== null) {
-          hoveredNeighbours.add(newHoveredId);
-        }
-
-        for (var i = 0; i < nodeRenderData.length; i++) {
-          nodeRenderData[i].active = hoveredNeighbours.has(nodeRenderData[i].simulationData.id);
-        }
+        simulation.focusCentre(screenToWorld(mousePoint[0], mousePoint[1]));
       }
 
       function openNode(n) {
@@ -442,348 +678,263 @@ import {
         }
       }
 
-      for (var i = 0; i < nodes.length; i++) {
-        var node = nodes[i];
-        var isTagNode = !node.external && node.id.startsWith("tags/");
-        var color = nodeColor(node);
+      function localPoint(event) {
+        var rect = canvas.getBoundingClientRect();
+        return [event.clientX - rect.left, event.clientY - rect.top];
+      }
 
-        var label = new PIXI.Text({
-          text: node.text,
-          style: {
-            fontSize: fontSize * 15,
-            fill: dark,
-            fontFamily: bodyFont,
-          },
-          resolution: window.devicePixelRatio * 4,
-        });
-        label.anchor.set(0.5, 0);
-        label.alpha = 0;
-        label.visible = false;
-        labelsContainer.addChild(label);
+      // The node under p. The hovered node keeps the hover for as long as the pointer is on it, so
+      // a neighbour drifting under the pointer can't take it over.
+      function pickNode(p) {
+        var held = hoveredNodeId !== null ? renderById.get(hoveredNodeId) || null : null;
+        return hitTest(renderNodes, p[0], p[1], held);
+      }
 
-        var gfx = new PIXI.Graphics();
-        if (node.external) {
-          // External links are hollow diamonds, so they stand apart from notes and tags.
-          var r = node.radius;
-          gfx.poly([0, -r, r, 0, 0, r, -r, 0]);
-          gfx.fill({ color: light });
-          gfx.stroke({ width: r / 4, color: color });
-        } else {
-          gfx.circle(0, 0, node.radius);
-          gfx.fill({ color: isTagNode ? light : color });
-          if (isTagNode) {
-            gfx.stroke({ width: node.radius / 4, color: tertiary });
+      function nodeIdAt(p) {
+        var hit = pickNode(p);
+        return hit ? hit.sim.id : null;
+      }
+
+      function onPointerDown(event) {
+        if (pointer || (event.pointerType === "mouse" && event.button !== 0)) return;
+        var p = localPoint(event);
+        mousePoint = p;
+        var hit = pickNode(p);
+        pointer = {
+          id: event.pointerId,
+          start: p,
+          last: p,
+          lastTime: event.timeStamp,
+          startTime: event.timeStamp,
+          moved: false,
+        };
+        velocity = [0, 0];
+        if (canvas.setPointerCapture) {
+          try {
+            canvas.setPointerCapture(event.pointerId);
+          } catch (_) {
+            // Synthetic pointers can't be captured.
           }
         }
-
-        gfx.eventMode = "static";
-        gfx.cursor = "pointer";
-        gfx.label = node.id;
-
-        (function (n, g) {
-          g.on("pointerover", function () {
-            if (!dragging) updateHoverInfo(n.id);
-          });
-
-          g.on("pointerleave", function () {
-            if (!dragging) updateHoverInfo(null);
-          });
-        })(node, gfx);
-
-        nodesContainer.addChild(gfx);
-
-        nodeRenderData.push({
-          simulationData: node,
-          gfx: gfx,
-          label: label,
-          active: false,
-        });
-      }
-
-      // Obsidian draws one line for a pair of notes that link to each other, but an arrow for each.
-      for (var i = 0; i < graphLinks.length; i++) {
-        var link = graphLinks[i];
-        var hasReverse = linkKeys.has(link.target.id + "\n" + link.source.id);
-        linkRenderData.push({
-          simulationData: link,
-          drawLine: !(hasReverse && link.source.id.localeCompare(link.target.id) < 0),
-          active: false,
-        });
-      }
-
-      function applyTransform(transform) {
-        currentTransform = transform;
-        stage.scale.set(transform.k, transform.k);
-        stage.position.set(transform.x, transform.y);
-        dirty = true;
-      }
-
-      function setTransform(transform) {
-        if (zoomBehavior) {
-          // Routed through d3-zoom so its internal state stays in sync for the next gesture.
-          canvasSelection.call(zoomBehavior.transform, transform);
-        } else {
-          applyTransform(transform);
+        if (lensMode === "focus") {
+          lensTarget = p;
+          insideTarget = 1;
+          pullTarget = edgePull;
+          if (hit && enableDrag) {
+            dragged = hit.sim;
+            syncPhysics();
+            simulation.alpha(Math.max(simulation.alpha(), 0.3));
+          }
         }
+        updateHoverInfo(hit ? hit.sim.id : null);
       }
 
-      function fittedTransform() {
-        var minX = Infinity;
-        var minY = Infinity;
-        var maxX = -Infinity;
-        var maxY = -Infinity;
-        for (var i = 0; i < nodes.length; i++) {
-          var n = nodes[i];
-          if (n.x < minX) minX = n.x;
-          if (n.x > maxX) maxX = n.x;
-          if (n.y < minY) minY = n.y;
-          if (n.y > maxY) maxY = n.y;
-        }
-        if (!isFinite(minX) || !isFinite(minY)) {
-          return d3.zoomIdentity.translate(width / 2, height / 2);
-        }
-
-        var padding = 24;
-        var fitX = Math.max(width - 2 * padding, 1) / Math.max(maxX - minX, 1);
-        var fitY = Math.max(height - 2 * padding, 1) / Math.max(maxY - minY, 1);
-        var k = clamp(Math.min(fitX, fitY, 1) * scale, MIN_ZOOM, MAX_ZOOM);
-        return d3.zoomIdentity
-          .translate(width / 2 - (k * (minX + maxX)) / 2, height / 2 - (k * (minY + maxY)) / 2)
-          .scale(k);
-      }
-
-      function stepAutoFit(snap) {
-        var target = fittedTransform();
-        if (snap) {
-          setTransform(target);
+      function onPointerMove(event) {
+        var p = localPoint(event);
+        mousePoint = p;
+        if (!pointer || event.pointerId !== pointer.id) {
+          // Plain hovering; the focus lens follows the mouse from onWindowPointerMove.
+          if (event.pointerType === "touch") return;
+          updateHoverInfo(nodeIdAt(p));
           return;
         }
 
-        // Ease the zoom and the world point at the centre of the canvas towards the target.
-        var t = currentTransform;
-        var ease = 0.15;
-        var k = t.k + (target.k - t.k) * ease;
-        var cx = (width / 2 - t.x) / t.k;
-        var cy = (height / 2 - t.y) / t.k;
-        cx += ((width / 2 - target.x) / target.k - cx) * ease;
-        cy += ((height / 2 - target.y) / target.k - cy) * ease;
-        var next = d3.zoomIdentity.translate(width / 2 - k * cx, height / 2 - k * cy).scale(k);
+        var dx = p[0] - pointer.last[0];
+        var dy = p[1] - pointer.last[1];
+        var dt = Math.max(event.timeStamp - pointer.lastTime, 1);
+        pointer.last = p;
+        pointer.lastTime = event.timeStamp;
+        if (Math.hypot(p[0] - pointer.start[0], p[1] - pointer.start[1]) > 6) pointer.moved = true;
 
-        var settled =
-          Math.abs(next.k - t.k) < t.k * 1e-4 &&
-          Math.abs(next.x - t.x) < 0.05 &&
-          Math.abs(next.y - t.y) < 0.05;
-        if (!settled) {
-          setTransform(next);
+        if (lensMode === "focus") {
+          lensTarget = p;
+          if (dragged) {
+            // Keep the held node under the pointer, wherever the lens has put things.
+            var w = screenToWorld(p[0], p[1]);
+            dragged.fx = w[0];
+            dragged.fy = w[1];
+          }
+        } else if (pointer.moved) {
+          panBy(dx, dy);
+          // Smoothed pointer velocity, in pixels per millisecond, for the fling.
+          velocity = [0.7 * velocity[0] + (0.3 * dx) / dt, 0.7 * velocity[1] + (0.3 * dy) / dt];
+          if (hoveredNodeId !== null) updateHoverInfo(null);
         }
+        dirty = true;
       }
 
-      if (enableDrag) {
-        var dragSubject = function (event) {
-          var k = currentTransform.k;
-          var mouseX = (event.x - currentTransform.x) / k;
-          var mouseY = (event.y - currentTransform.y) / k;
-          var scaleK = nodeScale(k);
-          var closest = null;
-          var closestDist = Infinity;
-
-          for (var i = 0; i < nodes.length; i++) {
-            var n = nodes[i];
-            var dx = mouseX - n.x;
-            var dy = mouseY - n.y;
-            var dist = Math.sqrt(dx * dx + dy * dy);
-            if (dist < n.radius * scaleK + 4 / k && dist < closestDist) {
-              closest = n;
-              closestDist = dist;
-            }
-          }
-          return closest;
-        };
-
-        var dragStarted = function (event) {
-          // Reheat the way Obsidian does while a node is held, rather than at full strength.
-          if (!event.active) {
-            simulation.alpha(Math.max(simulation.alpha(), 0.3)).alphaTarget(0.3).restart();
-          }
-          event.subject.fx = event.subject.x;
-          event.subject.fy = event.subject.y;
-          dragStartTime = Date.now();
-          dragging = true;
-          autoFit = false;
-          updateHoverInfo(event.subject.id);
-        };
-
-        var dragDragged = function (event) {
-          event.subject.fx += event.dx / currentTransform.k;
-          event.subject.fy += event.dy / currentTransform.k;
-        };
-
-        var dragEnded = function (event) {
-          if (!event.active) simulation.alphaTarget(0);
-          event.subject.fx = null;
-          event.subject.fy = null;
-          dragging = false;
-          updateHoverInfo(null);
-
-          if (Date.now() - dragStartTime < 500) {
-            openNode(event.subject);
-          }
-        };
-
-        var drag = d3
-          .drag()
-          .container(app.canvas)
-          .subject(dragSubject)
-          .on("start", dragStarted)
-          .on("drag", dragDragged)
-          .on("end", dragEnded);
-
-        canvasSelection.call(drag);
-      } else {
-        for (var i = 0; i < nodeRenderData.length; i++) {
-          (function (nodeData) {
-            nodeData.gfx.on("click", function () {
-              openNode(nodeData.simulationData);
-            });
-          })(nodeRenderData[i]);
+      function onPointerUp(event) {
+        if (!pointer || event.pointerId !== pointer.id) return;
+        var p = localPoint(event);
+        var tap = !pointer.moved && event.timeStamp - pointer.startTime < 500;
+        // A pause before letting go cancels the fling.
+        if (event.timeStamp - pointer.lastTime > 80) velocity = [0, 0];
+        dragged = null;
+        syncPhysics();
+        pointer = null;
+        // A finger has no hover, so the focus lens lets go when it lifts.
+        if (lensMode === "focus" && event.pointerType !== "mouse") {
+          insideTarget = 0;
+          pullTarget = 1;
         }
-      }
-
-      if (enableZoom) {
-        zoomBehavior = d3
-          .zoom()
-          .extent([
-            [0, 0],
-            [width, height],
-          ])
-          .scaleExtent([MIN_ZOOM, MAX_ZOOM])
-          .on("zoom", function (event) {
-            if (event.sourceEvent) autoFit = false;
-            applyTransform(event.transform);
-          });
-
-        canvasSelection.call(zoomBehavior);
-      }
-
-      function renderNodes(k) {
-        var scaleK = nodeScale(k);
-        var labelAlpha = textAlpha(k, textFadeThreshold);
-
-        for (var i = 0; i < nodeRenderData.length; i++) {
-          var nodeData = nodeRenderData[i];
-          var n = nodeData.simulationData;
-          var isHovered = n.id === hoveredNodeId;
-          var alpha = hoveredNodeId !== null && focusOnHover && !nodeData.active ? 0.2 : 1;
-
-          nodeData.gfx.position.set(n.x, n.y);
-          nodeData.gfx.scale.set(scaleK);
-          nodeData.gfx.alpha = alpha;
-
-          var label = nodeData.label;
-          label.alpha = isHovered ? 1 : labelAlpha * alpha;
-          label.visible = label.alpha > 0.001;
-          if (label.visible) {
-            // A hovered label stays readable however far the graph is zoomed out.
-            label.scale.set(isHovered ? Math.max(scaleK, 1 / k) : scaleK);
-            label.position.set(n.x, n.y + (n.radius + 5) * scaleK);
-          }
+        if (event.type === "pointerup" && tap) {
+          var hit = pickNode(p);
+          if (hit) openNode(hit.sim);
         }
+        if (event.pointerType === "touch") updateHoverInfo(null);
+        dirty = true;
       }
 
-      function renderLinks(k) {
-        var scaleK = nodeScale(k);
-        var hovering = hoveredNodeId !== null;
-        // Dividing by the zoom keeps lines and arrows the same size on screen at any zoom level.
-        var lineWidth = linkThickness / k;
-        var arrowSize = (2 * Math.sqrt(linkThickness)) / k;
+      function onPointerLeave(event) {
+        if (pointer || event.pointerType === "touch") return;
+        updateHoverInfo(null);
+      }
 
-        linkGfx.clear();
-        arrowGfx.clear();
+      // The focus lens watches the mouse across the whole page, so it can start working before
+      // the mouse reaches the graph.
+      function onWindowPointerMove(event) {
+        if (lensMode !== "focus" || event.pointerType === "touch") return;
+        if (pointer && event.pointerId === pointer.id) return;
+        var rect = canvas.getBoundingClientRect();
+        var outside = distanceOutside(
+          event.clientX,
+          event.clientY,
+          rect.left,
+          rect.top,
+          rect.left + rect.width,
+          rect.top + rect.height,
+        );
+        // Approaching from outside: a pull that grows linearly. Inside: the full lens, with the
+        // pull held at its edge value so leaving again starts from there.
+        var nextPull = outside > 0 ? 1 - lensPull * lensStrength(outside, lensReach) : edgePull;
+        var nextInside = outside > 0 ? 0 : 1;
+        if (nextPull === pullTarget && nextPull === 1 && nextInside === insideTarget) return;
+        lensTarget = [event.clientX - rect.left, event.clientY - rect.top];
+        pullTarget = nextPull;
+        insideTarget = nextInside;
+        dirty = true;
+      }
 
-        // Two passes so highlighted links are batched together and drawn on top.
-        for (var pass = 0; pass < 2; pass++) {
-          var highlighted = pass === 1;
-          var hasLines = false;
-          var hasArrows = false;
+      function onDocumentMouseLeave() {
+        if (pointer) return;
+        insideTarget = 0;
+        pullTarget = 1;
+        dirty = true;
+      }
 
-          for (var i = 0; i < linkRenderData.length; i++) {
-            var linkData = linkRenderData[i];
-            if (linkData.active !== highlighted) continue;
+      canvas.addEventListener("pointerdown", onPointerDown);
+      canvas.addEventListener("pointermove", onPointerMove);
+      canvas.addEventListener("pointerup", onPointerUp);
+      canvas.addEventListener("pointercancel", onPointerUp);
+      canvas.addEventListener("pointerleave", onPointerLeave);
+      window.addEventListener("pointermove", onWindowPointerMove, { passive: true });
+      document.documentElement.addEventListener("mouseleave", onDocumentMouseLeave);
 
-            var s = linkData.simulationData.source;
-            var t = linkData.simulationData.target;
-            if (linkData.drawLine) {
-              linkGfx.moveTo(s.x, s.y).lineTo(t.x, t.y);
-              hasLines = true;
-            }
+      var scene = createScene();
+      // No label text is drawn outside the label radius around the lens centre.
+      var labelClip = { x: lens.cx, y: lens.cy, radius: lensEffect.labelRadius };
+      var sceneInput = {
+        nodes: renderNodes,
+        links: renderLinks,
+        hoveredId: null,
+        options: sceneOptions,
+        palette: palette,
+        bounds: { width: width, height: height, padding: 4 },
+        labelClip: labelClip,
+      };
 
-            if (!showArrows) continue;
-            var dx = t.x - s.x;
-            var dy = t.y - s.y;
-            var dist = Math.sqrt(dx * dx + dy * dy);
-            if (!(dist > lineWidth)) continue;
-
-            // Obsidian's arrowhead, (0,0) (-4,-2) (-3,0) (-4,2), with its tip on the target's edge.
-            var ux = dx / dist;
-            var uy = dy / dist;
-            var tipOffset = t.radius * scaleK + 1 / k;
-            var tipX = t.x - ux * tipOffset;
-            var tipY = t.y - uy * tipOffset;
-            arrowGfx
-              .moveTo(tipX, tipY)
-              .lineTo(tipX + arrowSize * (-4 * ux + 2 * uy), tipY + arrowSize * (-4 * uy - 2 * ux))
-              .lineTo(tipX - arrowSize * 3 * ux, tipY - arrowSize * 3 * uy)
-              .lineTo(tipX + arrowSize * (-4 * ux - 2 * uy), tipY + arrowSize * (-4 * uy + 2 * ux))
-              .closePath();
-            hasArrows = true;
-          }
-
-          var passAlpha = hovering && !highlighted ? 0.2 : 1;
-          if (hasLines) {
-            linkGfx.stroke({
-              width: lineWidth,
-              color: highlighted ? gray : lightgray,
-              alpha: passAlpha,
-            });
-          }
-          if (hasArrows) {
-            arrowGfx.fill({ color: gray, alpha: passAlpha });
-          }
+      // Reads the nodes' `screen` positions, so run it after they are projected.
+      function updateLinkPull() {
+        if (!pullStale) return;
+        pullStale = false;
+        // While hovering, only the hovered node's links are pulled in, and harder.
+        var amount = hoveredNodeId !== null ? hoverLinkPull : linkPull * strength;
+        pullWeightMap.clear();
+        if (hoveredNodeId !== null) {
+          pullWeightMap.set(hoveredNodeId, 1);
+        } else if (amount > 0) {
+          pullWeights(renderNodes, lens.cx, lens.cy, linkPullRadius, pullWeightMap);
         }
+        var change = 0;
+        for (var i = 0; i < model.links.length; i++) {
+          var link = model.links[i];
+          var d = pulledLinkDistance(
+            baseLinkDistance,
+            amount,
+            pullWeightMap.get(link.source.id) || 0,
+            pullWeightMap.get(link.target.id) || 0,
+          );
+          nextRestLengths[i] = d;
+          change = Math.max(change, Math.abs(d - restLengths[i]));
+        }
+        // Only touch the simulation once a rest length has moved noticeably, so it can cool down
+        // and the graph goes idle while the lens rests.
+        if (!(change > PULL_TOLERANCE * Math.max(baseLinkDistance, 1))) return;
+        var swap = restLengths;
+        restLengths = nextRestLengths;
+        nextRestLengths = swap;
+        // D3 caches rest lengths when they're set, so hand it the new ones.
+        linkSpring.distance(function (_link, index) {
+          return restLengths[index];
+        });
+        // Wake the physics just enough for the springs to follow. Repulsion, centering and
+        // collision then rebalance the layout around the new lengths.
+        if (simulation.alpha() < PULL_ALPHA) simulation.alpha(PULL_ALPHA);
       }
 
+      // One loop: step the physics, place everything through the fit and lens, build the frame's
+      // instance buffers and draw them, then update link rest lengths for the next step.
       var stopAnimation = false;
-      var firstFrame = true;
-      function animate() {
+      var lastTime = performance.now();
+      function animate(now) {
         if (stopAnimation) return;
+        var dt = clamp((now || performance.now()) - lastTime, 0, 50);
+        lastTime = now || performance.now();
 
-        if (autoFit) {
-          stepAutoFit(firstFrame);
+        if (stepView(dt)) {
+          dirty = true;
+          pullStale = true;
         }
-        firstFrame = false;
+        if (hoveredNodeId !== null) updateFocusCentre();
+        if (simulation.alpha() >= simulation.alphaMin()) {
+          simulation.tick();
+          dirty = true;
+          pullStale = true;
+        }
+        if (dragged && pointer) {
+          // Re-pin every frame, so the held node sits exactly under the pointer.
+          var w = screenToWorld(pointer.last[0], pointer.last[1]);
+          dragged.fx = dragged.x = w[0];
+          dragged.fy = dragged.y = w[1];
+          dirty = true;
+        }
 
         if (dirty) {
           dirty = false;
-          renderNodes(currentTransform.k);
-          renderLinks(currentTransform.k);
+          projectNodes(renderNodes, fit, lens, lensEffect);
+          sceneInput.hoveredId = hoveredNodeId;
+          labelClip.x = lens.cx;
+          labelClip.y = lens.cy;
+          buildScene(sceneInput, scene);
+          renderer.render(scene);
         }
+        updateLinkPull();
 
         requestAnimationFrame(animate);
       }
-
-      simulation.on("tick", function () {
-        dirty = true;
-      });
       animate();
 
       return function () {
         stopAnimation = true;
         simulation.stop();
-        try {
-          app.destroy(true);
-        } catch (_) {
-          // PixiJS may throw if WebGL context was already lost.
-        }
+        canvas.removeEventListener("pointerdown", onPointerDown);
+        canvas.removeEventListener("pointermove", onPointerMove);
+        canvas.removeEventListener("pointerup", onPointerUp);
+        canvas.removeEventListener("pointercancel", onPointerUp);
+        canvas.removeEventListener("pointerleave", onPointerLeave);
+        window.removeEventListener("pointermove", onWindowPointerMove);
+        document.documentElement.removeEventListener("mouseleave", onDocumentMouseLeave);
+        renderer.destroy();
       };
     }
 
@@ -959,13 +1110,6 @@ import {
     });
     document.addEventListener("nav", handleNav);
     document.addEventListener("render", handleNav);
-
-    function handleThemeChange() {
-      renderLocal();
-      if (anyGlobalGraphActive()) {
-        showGlobalGraph();
-      }
-    }
-    document.addEventListener("themechange", handleThemeChange);
+    document.addEventListener("themechange", rerenderAll);
   }
 })();

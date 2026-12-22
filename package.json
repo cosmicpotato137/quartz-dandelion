@@ -17,7 +17,7 @@
     "visualization",
     "network",
     "d3",
-    "pixi"
+    "webgl"
   ],
   "files": [
     "dist",
@@ -104,6 +104,7 @@
         "scale": 1,
         "fontSize": 0.6,
         "showTags": true,
+        "tagToggle": true,
         "showExternalLinks": true,
         "removeTags": [],
         "focusOnHover": false,
@@ -111,7 +112,21 @@
           "arrows": false,
           "textFadeThreshold": 0,
           "nodeSize": 1,
-          "linkThickness": 1
+          "linkThickness": 1,
+          "organic": true,
+          "organicBlend": 1,
+          "organicGlow": 0.25,
+          "lens": "auto",
+          "lensMagnification": 5,
+          "lensReach": 50,
+          "lensPull": 0.4,
+          "lensLinkPull": 0.5,
+          "lensLinkPullRadius": 100,
+          "lensInset": 24,
+          "lensHideScale": 0.9,
+          "lensLabelRadius": 160,
+          "lensSmoothing": 0.7,
+          "lensTransition": 400
         },
         "forces": {
           "centreForce": 0.52,
@@ -127,6 +142,7 @@
         "scale": 1,
         "fontSize": 0.6,
         "showTags": true,
+        "tagToggle": true,
         "showExternalLinks": true,
         "removeTags": [],
         "focusOnHover": true,
@@ -134,7 +150,21 @@
           "arrows": false,
           "textFadeThreshold": 0,
           "nodeSize": 1,
-          "linkThickness": 1
+          "linkThickness": 1,
+          "organic": true,
+          "organicBlend": 1,
+          "organicGlow": 0.25,
+          "lens": "auto",
+          "lensMagnification": 5,
+          "lensReach": 50,
+          "lensPull": 0.4,
+          "lensLinkPull": 0.5,
+          "lensLinkPullRadius": 100,
+          "lensInset": 24,
+          "lensHideScale": 0.9,
+          "lensLabelRadius": 160,
+          "lensSmoothing": 0.7,
+          "lensTransition": 400
         },
         "forces": {
           "centreForce": 0.52,
