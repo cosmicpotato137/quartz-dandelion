@@ -171,6 +171,33 @@ export function unproject(lens: Lens, sx: number, sy: number): [number, number] 
 }
 
 /**
+ * Focus lens at magnification `m` (at least 1): how far out along any ray from the lens centre,
+ * as a fraction of the way to the canvas margin, nodes are still drawn at least `minScale` times
+ * their plain size. The scale there is m / ((m - 1) x + 1)^1.5, falling steadily from m at the
+ * centre to 1 / m at the rim.
+ */
+export function focusKeepFraction(m: number, minScale: number): number {
+  if (!(m > 1 + 1e-9) || !(minScale > 0)) return 1;
+  return clamp((Math.pow(m / minScale, 2 / 3) - 1) / (m - 1), 0, 1);
+}
+
+/**
+ * The box (left, top, right, bottom, in canvas pixels) of layout points that lie within `fraction`
+ * of the way from the lens centre to the canvas margin: the margin box shrunk towards the centre.
+ * Hard against an edge, the box only extends away from it.
+ */
+export function keepBox(lens: Lens, fraction: number): [number, number, number, number] {
+  const m = Math.min(lens.margin, lens.width / 2, lens.height / 2);
+  const f = clamp(fraction, 0, 1);
+  return [
+    lens.cx - f * Math.max(lens.cx - m, 0),
+    lens.cy - f * Math.max(lens.cy - m, 0),
+    lens.cx + f * Math.max(lens.width - m - lens.cx, 0),
+    lens.cy + f * Math.max(lens.height - m - lens.cy, 0),
+  ];
+}
+
+/**
  * How much of a node is left once the lens has shrunk it to `lensScale` times its size in the plain
  * layout. Nodes are fully shown down to `hideScale`, fade out below it, and are gone at two thirds
  * of it. A `hideScale` of 0 never hides anything.

@@ -370,6 +370,8 @@ export interface SceneInput {
   bounds?: { width: number; height: number; padding: number };
   /** No label text is drawn outside this circle, not even the hovered node's. */
   labelClip?: { x: number; y: number; radius: number } | null;
+  /** Multiplies the opacity of every label, the hovered ones too: 0 draws none. Defaults to 1. */
+  labelOpacity?: number;
 }
 
 function put3(d: Float32Array, o: number, c: RGB) {
@@ -523,6 +525,9 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
     d[o + 11] = (nodeDimmed(n) ? 0.2 : 1) * v;
   }
 
+  const labelOpacity = clamp(input.labelOpacity ?? 1, 0, 1);
+  if (labelOpacity <= HIDDEN) return scene;
+
   let hoveredNode: RenderNode | null = null;
   for (const n of nodes) {
     if (n.sim.id === hoveredId) {
@@ -532,24 +537,33 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
     if (hovering) {
       // A hovered node's neighbourhood is labelled at a readable size, whatever the lens is doing,
       // but only within the label radius.
-      if (n.active) pushReadableLabel(scene, n, input.bounds);
+      if (n.active) pushReadableLabel(scene, n, labelOpacity, input.bounds);
       continue;
     }
     // Labels fade in as the lens makes their node bigger, and out away from the lens centre.
     const alpha =
-      textAlpha(n.screen.scale, opts.textFadeThreshold) * n.screen.visibility * n.screen.labelRange;
+      textAlpha(n.screen.scale, opts.textFadeThreshold) *
+      n.screen.visibility *
+      n.screen.labelRange *
+      labelOpacity;
     if (alpha > HIDDEN) pushLabel(scene, n, labelScale(n.screen.scale), alpha, input.bounds);
   }
   // The hovered label goes last, on top, and is readable wherever the label radius allows.
-  if (hoveredNode) pushReadableLabel(scene, hoveredNode, input.bounds);
+  if (hoveredNode) pushReadableLabel(scene, hoveredNode, labelOpacity, input.bounds);
 
   return scene;
 }
 
-/** A label at least its plain size, faded only by the label radius. */
-function pushReadableLabel(scene: Scene, n: RenderNode, bounds: SceneInput["bounds"]) {
-  if (n.screen.labelRange <= HIDDEN) return;
-  pushLabel(scene, n, Math.max(labelScale(n.screen.scale), 1), n.screen.labelRange, bounds);
+/** A label at least its plain size, faded only by the label radius (and `opacity`). */
+function pushReadableLabel(
+  scene: Scene,
+  n: RenderNode,
+  opacity: number,
+  bounds: SceneInput["bounds"],
+) {
+  const alpha = n.screen.labelRange * opacity;
+  if (alpha <= HIDDEN) return;
+  pushLabel(scene, n, Math.max(labelScale(n.screen.scale), 1), alpha, bounds);
 }
 
 function pushLabel(

@@ -360,6 +360,67 @@ export function settleForce(): SettleForce {
   return force;
 }
 
+/** World-space box: left, top, right, bottom. */
+export type Box = [number, number, number, number];
+
+/** Keeps the hovered group, bar pinned nodes, inside a box. */
+export interface BoundsForce extends Force {
+  /** Confine the nodes in `focusIds` to `box`; no box (or no IDs) confines nothing. */
+  setBounds(focusIds: Set<string>, box: Box | null): void;
+  /** Whether any confined node is outside the box by more than `tolerance`. */
+  outside(tolerance?: number): boolean;
+}
+
+/**
+ * Pushes each confined node that has strayed outside the box back towards it, by `strength` of the
+ * distance per tick. It isn't scaled by alpha, and runs after `settleForce`, so it still works once
+ * the rest of the physics has been brought to a stop.
+ */
+export function boundsForce(strength = 0.25): BoundsForce {
+  let nodes: GraphNode[] = [];
+  let focusIds = new Set<string>();
+  let box: Box | null = null;
+
+  const excess = (node: GraphNode): [number, number] => {
+    if (!box || node.fx != null || !focusIds.has(node.id)) return [0, 0];
+    const x = node.x ?? 0;
+    const y = node.y ?? 0;
+    return [clamp(x, box[0], box[2]) - x, clamp(y, box[1], box[3]) - y];
+  };
+
+  const force = ((_alpha: number) => {
+    if (!box) return;
+    for (const node of nodes) {
+      const [dx, dy] = excess(node);
+      if (dx !== 0) node.vx = (node.vx ?? 0) + dx * strength;
+      if (dy !== 0) node.vy = (node.vy ?? 0) + dy * strength;
+    }
+  }) as BoundsForce;
+  force.initialize = (all) => {
+    nodes = all;
+  };
+  force.setBounds = (ids, next) => {
+    focusIds = ids;
+    box =
+      ids.size > 0 &&
+      next &&
+      next.every(Number.isFinite) &&
+      next[0] <= next[2] &&
+      next[1] <= next[3]
+        ? next
+        : null;
+  };
+  force.outside = (tolerance = 0) => {
+    if (!box) return false;
+    for (const node of nodes) {
+      const [dx, dy] = excess(node);
+      if (Math.abs(dx) > tolerance || Math.abs(dy) > tolerance) return true;
+    }
+    return false;
+  };
+  return force;
+}
+
 /**
  * Same forces as Obsidian's graph worker: x/y pull towards the centre, many-body repulsion between
  * every node, link springs scaled from d3's degree-based default, and collision.
@@ -375,6 +436,9 @@ export function settleForce(): SettleForce {
  *
  * `simulation.settle(focus, rest)` damps the hovered neighbourhood and the rest separately (see
  * `settleForce`), so each can be brought to a stop on its own schedule.
+ *
+ * `simulation.focusBounds(box)` keeps the hovered neighbourhood inside a world-space box (see
+ * `boundsForce`), and `simulation.focusOutOfBounds(tolerance)` says whether any of it is outside.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createSimulation(d3: any, model: GraphModel, forces: SimulationForces) {
@@ -392,15 +456,19 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     d3.forceCollide((d: GraphNode) => Math.max(60, d.radius)).strength(0.5),
   );
   const settle = settleForce();
+  const bounds = boundsForce();
+  let box: Box | null = null;
 
-  // d3 runs forces in the order they were added, so settling goes last.
+  // d3 runs forces in the order they were added, so settling goes after the forces it damps, and
+  // the bounds after that, so they still apply once a group has been settled.
   const simulation = d3
     .forceSimulation(model.nodes)
     .force("charge", charge)
     .force("centre", centre)
     .force("link", linkSpring)
     .force("collide", collide)
-    .force("settle", settle);
+    .force("settle", settle)
+    .force("bounds", bounds);
 
   /** Takes ownership of `focusIds`: the caller must not change the set afterwards. */
   simulation.isolate = (focusIds: Set<string>) => {
@@ -409,6 +477,7 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     centre.setFocus(focus, null);
     // A new split starts with both groups moving freely.
     settle.setFactors(focus, 1, 1);
+    bounds.setBounds(focus, box);
     const groups = focusGroups(model.nodes, focusIds);
     charge.setGroups(groups);
     collide.setGroups(groups);
@@ -422,5 +491,10 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   simulation.settle = (focusFactor: number, restFactor: number) => {
     settle.setFactors(focus, focusFactor, restFactor);
   };
+  simulation.focusBounds = (next: Box | null) => {
+    box = next;
+    bounds.setBounds(focus, box);
+  };
+  simulation.focusOutOfBounds = (tolerance = 0) => bounds.outside(tolerance);
   return simulation;
 }

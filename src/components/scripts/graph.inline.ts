@@ -16,7 +16,14 @@ import {
   repelStrength,
   sliderToStrength,
 } from "./obsidian";
-import { clampCentre, distanceOutside, lensStrength, unproject } from "./lens";
+import {
+  clampCentre,
+  distanceOutside,
+  focusKeepFraction,
+  keepBox,
+  lensStrength,
+  unproject,
+} from "./lens";
 import { createRenderer } from "./renderer";
 import {
   SHAPE_DIAMOND,
@@ -46,6 +53,12 @@ import {
   var PULL_ALPHA = 0.1;
   // Hover pulls the hovered node's links in this much harder than merely passing close to a node.
   var HOVER_PULL_FACTOR = 1.8;
+  // While a node is hovered, its neighbours are kept where the focus lens draws them at least this
+  // many times their plain size, so none is squeezed against the edge and hidden.
+  var KEEP_SCALE = 1;
+  // Pixels (in layout space) a kept neighbour may stray before the frozen physics is woken to
+  // bring it back.
+  var KEEP_TOLERANCE = 0.5;
 
   function numberOr(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
@@ -381,6 +394,15 @@ import {
       };
       // Fraction of the way the lens moves towards its target each frame (at 60 fps).
       var lensEase = 1 - displayNumber("lensSmoothing", 0, 0.95);
+      // Focus lens: the hovered neighbourhood is kept within this fraction of the way from the
+      // lens centre to the canvas margin (see keepBox).
+      var keepFraction = focusKeepFraction(magnification, KEEP_SCALE);
+      // Labels are drawn only while the mouse is over the canvas or a pointer is down on it, fading
+      // over `lensTransition` ms. A screen that can't hover (touch only) has no mouse to wait for,
+      // so it keeps them.
+      var canHover = !(window.matchMedia && window.matchMedia("(hover: none)").matches);
+      var mouseOver = false;
+      var labelsShown = 0;
 
       var atlas = buildLabelAtlas(
         nodes.map(function (n) {
@@ -606,6 +628,14 @@ import {
           if (Math.hypot(velocity[0], velocity[1]) < 0.01) velocity = [0, 0];
           moved = true;
         }
+        var labelsTarget = !canHover || mouseOver || pointer ? 1 : 0;
+        var labelStep = firstFrame || !(lensTransition > 0) ? 1 : dt / lensTransition;
+        var nl =
+          labelsTarget > labelsShown
+            ? Math.min(labelsTarget, labelsShown + labelStep)
+            : Math.max(labelsTarget, labelsShown - labelStep);
+        if (nl !== labelsShown) moved = true;
+        labelsShown = nl;
         firstFrame = false;
         return moved;
       }
@@ -690,8 +720,15 @@ import {
       // Moves the highlighted nodes as one, against the mouse moving from screen point `from` to
       // `to`: by hoverShift times how far the graph point under the mouse moved, through the lens
       // as it is now. Moving along a highlighted link keeps the link under the mouse and brings
-      // the neighbour at its end in. Works whether or not the physics has stopped.
+      // the neighbour at its end in. Works whether or not the physics has stopped. Only a mouse
+      // moving away from the canvas centre shifts them, so they only ever move inwards and are
+      // never pushed out against the edge.
       function shiftFocus(from, to) {
+        var midX = width / 2;
+        var midY = height / 2;
+        if (Math.hypot(to[0] - midX, to[1] - midY) <= Math.hypot(from[0] - midX, from[1] - midY)) {
+          return;
+        }
         var a = screenToWorld(from[0], from[1]);
         var b = screenToWorld(to[0], to[1]);
         var dx = (a[0] - b[0]) * hoverShift;
@@ -748,6 +785,7 @@ import {
         if (pointer || (event.pointerType === "mouse" && event.button !== 0)) return;
         var p = localPoint(event);
         mousePoint = p;
+        if (event.pointerType !== "touch") mouseOver = true;
         var hit = pickNode(p);
         pointer = {
           id: event.pointerId,
@@ -785,6 +823,8 @@ import {
         if (!pointer || event.pointerId !== pointer.id) {
           // Plain hovering; the focus lens follows the mouse from onWindowPointerMove.
           if (event.pointerType === "touch") return;
+          if (!mouseOver) dirty = true;
+          mouseOver = true;
           var before = hoveredNodeId;
           updateHoverInfo(hoverIdAt(p));
           if (previous && hoveredNodeId !== null && hoveredNodeId === before) {
@@ -842,6 +882,8 @@ import {
       function onPointerLeave(event) {
         if (pointer || event.pointerType === "touch") return;
         mousePoint = null;
+        mouseOver = false;
+        dirty = true;
         updateHoverInfo(null);
       }
 
@@ -872,6 +914,7 @@ import {
 
       function onDocumentMouseLeave() {
         if (pointer) return;
+        mouseOver = false;
         insideTarget = 0;
         pullTarget = 1;
         dirty = true;
@@ -896,7 +939,25 @@ import {
         palette: palette,
         bounds: { width: width, height: height, padding: 4 },
         labelClip: labelClip,
+        labelOpacity: 0,
       };
+
+      // Focus lens: keeps the hovered neighbourhood where the lens draws it at least its plain
+      // size (keepBox around the lens centre, in world space), so hovering a node near the edge
+      // swings its neighbours round to the open side instead of squeezing them against the rim.
+      function updateKeepBox() {
+        if (lensMode !== "focus" || hoveredNodeId === null || !(fit.k > 0)) {
+          simulation.focusBounds(null);
+          return;
+        }
+        var b = keepBox(lens, keepFraction);
+        simulation.focusBounds([
+          (b[0] - fit.x) / fit.k,
+          (b[1] - fit.y) / fit.k,
+          (b[2] - fit.x) / fit.k,
+          (b[3] - fit.y) / fit.k,
+        ]);
+      }
 
       // Reads the nodes' `screen` positions, so run it after they are projected.
       function updateLinkPull() {
@@ -955,12 +1016,17 @@ import {
         // both have, the physics isn't stepped at all; the hovered group still moves against the
         // mouse (shiftFocus).
         var still = false;
+        updateKeepBox();
         if (hoveredNodeId !== null && !dragged) {
           var elapsed = lastTime - settleStart;
           var focusMotion = travelling ? 0 : settleFactor(elapsed, focusHold, settleFade);
           var restMotion = settleFactor(elapsed, restHold, settleFade);
           simulation.settle(focusMotion, restMotion);
-          still = focusMotion === 0 && restMotion === 0;
+          // Settled, but still stepped while a neighbour is out of view, so it is brought back.
+          still =
+            focusMotion === 0 &&
+            restMotion === 0 &&
+            !simulation.focusOutOfBounds(KEEP_TOLERANCE / Math.max(fit.k, 1e-9));
         } else {
           simulation.settle(1, 1);
         }
@@ -987,6 +1053,7 @@ import {
           sceneInput.hoveredId = hoveredNodeId;
           labelClip.x = lens.cx;
           labelClip.y = lens.cy;
+          sceneInput.labelOpacity = smoothstep(0, 1, labelsShown);
           buildScene(sceneInput, scene);
           renderer.render(scene);
         }

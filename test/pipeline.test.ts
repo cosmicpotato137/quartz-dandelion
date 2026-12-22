@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mixRgb, parseRgb, type RGB } from "../src/components/scripts/color";
 import { packShelves } from "../src/components/scripts/labels";
 import {
+  boundsForce,
   buildGraphModel,
   centreForce,
   focusGroups,
@@ -17,6 +18,8 @@ import {
 import {
   clampCentre,
   distanceOutside,
+  focusKeepFraction,
+  keepBox,
   labelClipFeather,
   labelRange,
   lensStrength,
@@ -345,6 +348,26 @@ describe("buildScene", () => {
     expect(buildScene(input, scene).labels.count).toBe(0);
   });
 
+  it("fades every label, hovered or not, by the label opacity", () => {
+    const input = setup();
+    const full = buildScene(input);
+    const alphas = (scene: ReturnType<typeof buildScene>) =>
+      Array.from(scene.labels.view()).filter((_v, i) => i % LABEL_STRIDE === 8);
+    const plain = alphas(full);
+    expect(plain.length).toBeGreaterThan(0);
+    input.labelOpacity = 0.5;
+    expect(alphas(buildScene(input))).toEqual(plain.map((a) => a * 0.5));
+    // None at all with the opacity at 0, even the hovered node's neighbourhood; nodes still draw.
+    input.labelOpacity = 0;
+    applyHover(input.nodes, input.links, "a");
+    input.hoveredId = "a";
+    const hidden = buildScene(input);
+    expect(hidden.labels.count).toBe(0);
+    expect(hidden.nodes.count).toBe(input.nodes.length);
+    input.labelOpacity = 1;
+    expect(buildScene(input).labels.count).toBe(2);
+  });
+
   it("hands the renderer a circle to cut label text off at", () => {
     const input = setup();
     expect(buildScene(input).labelClip).toEqual([0, 0, 0]);
@@ -596,6 +619,41 @@ describe("lens", () => {
     expect(visibility(0.01, 0)).toBe(1);
   });
 
+  it("focus: finds how far out the lens still draws nodes at a given size", () => {
+    for (const m of [2.5, 5, 16]) {
+      for (const minScale of [0.9, 1, 2]) {
+        const fraction = focusKeepFraction(m, minScale);
+        const l = { ...lens("focus"), magnification: m };
+        // Along a ray to the right, the margin is W - 10 - W / 2 = 190 pixels away.
+        const at = (x: number) => project(l, W / 2 + x * 190, H / 2).scale;
+        if (fraction < 1) expect(at(fraction)).toBeCloseTo(minScale, 6);
+        expect(at(fraction * 0.9)).toBeGreaterThan(minScale - 1e-9);
+      }
+    }
+    // A plain lens draws everything at its plain size, and no lens magnifies past m.
+    expect(focusKeepFraction(1, 1)).toBe(1);
+    expect(focusKeepFraction(5, 6)).toBe(0);
+    expect(focusKeepFraction(5, 0.1)).toBe(1);
+  });
+
+  it("focus: keeps a box around the centre, reaching away from an edge it is against", () => {
+    expect(keepBox(lens("focus"), 0.5)).toEqual([105, 80, 295, 220]);
+    expect(keepBox(lens("focus"), 1)).toEqual([10, 10, 390, 290]);
+    // Hard against the left edge (the margin), the box only reaches right.
+    expect(keepBox(lens("focus", 10, H / 2), 0.5)).toEqual([10, 80, 200, 220]);
+    // Every point in the box is drawn at least as big as the fraction promises.
+    const l = { ...lens("focus", 30, 40), magnification: 5 };
+    const fraction = focusKeepFraction(5, 1);
+    const [left, top, right, bottom] = keepBox(l, fraction);
+    for (let i = 0; i <= 10; i++) {
+      for (let j = 0; j <= 10; j++) {
+        const x = left + ((right - left) * i) / 10;
+        const y = top + ((bottom - top) * j) / 10;
+        expect(project(l, x, y).scale).toBeGreaterThan(1 - 1e-9);
+      }
+    }
+  });
+
   it("focus: below 1, draws everything towards the centre and grows nodes nearest the mouse", () => {
     const l = { ...lens("focus", 10, H / 2), magnification: 0.6 };
     const scales: number[] = [];
@@ -817,6 +875,53 @@ describe("hover isolation", () => {
     force.setFactors(new Set(), 0, 1);
     force(1);
     expect(f.vx).toBe(10);
+  });
+
+  it("pushes strays in the hovered group back into the box, and nothing else", () => {
+    const at = (id: string, x: number, y: number, pinned = false): GraphNode => ({
+      ...node(id),
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      fx: pinned ? x : null,
+      fy: pinned ? y : null,
+    });
+    const out = at("out", -40, 130);
+    const inside = at("inside", 50, 50);
+    const pinnedOut = at("pinned", -100, -100, true);
+    const rest = at("rest", -40, 130);
+    const force = boundsForce(0.5);
+    force.initialize!([out, inside, pinnedOut, rest], Math.random);
+    const focusIds = new Set(["out", "inside", "pinned"]);
+
+    // No box, no push.
+    force(1);
+    expect(force.outside()).toBe(false);
+    expect([out.vx, out.vy]).toEqual([0, 0]);
+
+    force.setBounds(focusIds, [0, 0, 100, 100]);
+    expect(force.outside()).toBe(true);
+    expect(force.outside(50)).toBe(false);
+    // Not scaled by alpha, so it works once the physics has cooled.
+    force(0);
+    expect([out.vx, out.vy]).toEqual([20, -15]);
+    expect([inside.vx, inside.vy, pinnedOut.vx, rest.vx]).toEqual([0, 0, 0, 0]);
+
+    out.x = 0;
+    out.y = 100;
+    expect(force.outside()).toBe(false);
+
+    // A box that isn't one, or no hovered group, turns it off.
+    out.x = -40;
+    for (const [ids, box] of [
+      [focusIds, [0, 0, Number.NaN, 100]],
+      [focusIds, [100, 0, 0, 100]],
+      [new Set<string>(), [0, 0, 100, 100]],
+    ] as [Set<string>, [number, number, number, number]][]) {
+      force.setBounds(ids, box);
+      expect(force.outside()).toBe(false);
+    }
   });
 
   it("runs a pairwise force separately inside each group", () => {

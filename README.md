@@ -206,8 +206,11 @@ The canvas fit is held during hover so the focused neighbourhood is not zoomed b
 
 The physics comes to rest while you hover: by default the rest of the graph stops after about two seconds and the
 hovered group after about three, and nothing is recomputed until the hover changes. The hovered group still answers
-the mouse: as the mouse moves, the highlighted nodes move the same distance the other way, so a neighbour comes to meet
-a mouse heading for it. A hovered node keeps the hover while the pointer is on it, even if a neighbour drifts
+the mouse: as the mouse moves away from the middle of the graph, the highlighted nodes move the same distance the other
+way, so a neighbour comes to meet a mouse heading for it. Moving back towards the middle leaves them where they are, so
+they are never pushed out against the edge. With the `focus` lens, the hovered node's neighbours are also kept where the
+lens draws them at least their plain size: hover a node near the edge and its neighbours swing round to the open side
+instead of being squeezed against the rim and fading out. A hovered node keeps the hover while the pointer is on it, even if a neighbour drifts
 underneath, and also while the pointer stays within `hoverLinkSlack` pixels of one of its highlighted links. That lets you travel down a link: the hovered group
 holds still as soon as you leave the node along a link, and reaching the neighbour at the other end hovers it instead,
 which highlights its own neighbourhood and runs the physics again. Other nodes on the way can't take the hover. Moving
@@ -244,13 +247,13 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 
 ### Tuning hover
 
-| Setting                  | Default | What it does                                                                                                                                                                                                                        |
-| ------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `display.hoverLinkSlack` | `14`    | Pixels the pointer may stray from one of the hovered node's highlighted links and keep the hover, so it can travel down the link to the neighbour at the other end, which then takes the hover. 0 keeps the hover only on the node. |
-| `display.hoverShift`     | `1`     | How far the highlighted nodes move against the mouse while hovering, as a multiple of how far the mouse moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them where they are.                 |
-| `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover starts before it eases to a stop.                                                                                                                                     |
-| `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered node's neighbourhood keeps moving before it eases to a stop. It stops at once when the pointer sets off down one of its links.                                                                             |
-| `forces.hoverSettleFade` | `1000`  | Milliseconds either group takes to ease from moving to standing still. 0 stops it at once.                                                                                                                                          |
+| Setting                  | Default | What it does                                                                                                                                                                                                                                                                           |
+| ------------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `display.hoverLinkSlack` | `14`    | Pixels the pointer may stray from one of the hovered node's highlighted links and keep the hover, so it can travel down the link to the neighbour at the other end, which then takes the hover. 0 keeps the hover only on the node.                                                    |
+| `display.hoverShift`     | `1`     | How far the highlighted nodes move against the mouse while hovering, as a multiple of how far the mouse moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them where they are. Only a mouse moving away from the middle of the graph shifts them. |
+| `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover starts before it eases to a stop.                                                                                                                                                                                        |
+| `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered node's neighbourhood keeps moving before it eases to a stop. It stops at once when the pointer sets off down one of its links.                                                                                                                                |
+| `forces.hoverSettleFade` | `1000`  | Milliseconds either group takes to ease from moving to standing still. 0 stops it at once.                                                                                                                                                                                             |
 
 These existing settings also change how the lens looks:
 
@@ -259,7 +262,9 @@ These existing settings also change how the lens looks:
 - `textFadeThreshold` and `fontSize` decide when labels fade in as their node grows, and how big they are. Labels grow
   with their node up to its plain size, then more slowly (by the square root), so text stays readable at high
   magnification. On hover, the hovered node and its direct neighbours are labelled at a readable size and every other
-  label fades out, regardless of `focusOnHover`; `lensLabelRadius` still applies.
+  label fades out, regardless of `focusOnHover`; `lensLabelRadius` still applies. No labels are drawn at all unless the
+  mouse is over the graph (or a finger or button is down on it): they fade in as it enters and out as it leaves, over
+  `lensTransition` milliseconds. Touch-only screens, which have no mouse to hover, always show them.
 - `organicBlend` sets the membrane's smoothing, a fixed number of pixels; lower it if a squeezed rim looks spongy.
 
 ```yaml title="quartz.config.yaml"
