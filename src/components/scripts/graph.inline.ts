@@ -59,6 +59,8 @@ import {
   // Pixels (in layout space) a kept neighbour may stray before the frozen physics is woken to
   // bring it back.
   var KEEP_TOLERANCE = 0.5;
+  // Pixels (in layout space) a dragged node must move in a frame to wake the physics again.
+  var DRAG_WAKE_PIXELS = 0.5;
 
   function numberOr(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
@@ -669,10 +671,6 @@ import {
       var focusPoint = null;
       // When the current hover or drag began (performance.now() time): the physics settles from it.
       var settleStart = 0;
-      // Set once the mouse leaves the hovered node along one of its links. The hovered group then
-      // holds still at once (bar the shift against the mouse), so the link stays where the mouse
-      // is following it, until another node is hovered.
-      var travelling = false;
       renderer.onRestored = function () {
         dirty = true;
       };
@@ -699,7 +697,6 @@ import {
       function updateHoverInfo(newHoveredId) {
         if (newHoveredId === hoveredNodeId) return;
         hoveredNodeId = newHoveredId;
-        travelling = false;
         syncPhysics();
         // The hovered node and its direct neighbours are simulated only against each other, and
         // the rest only against the rest.
@@ -776,8 +773,6 @@ import {
       function hoverIdAt(p) {
         var held = hoveredNodeId !== null ? renderById.get(hoveredNodeId) || null : null;
         var hit = hoverTarget(renderNodes, renderLinks, p[0], p[1], held, hoverLinkSlack);
-        // Kept by a link rather than by being on the node: the mouse is on its way somewhere.
-        if (held && hit === held && hitTest([held], p[0], p[1]) !== held) travelling = true;
         return hit ? hit.sim.id : null;
       }
 
@@ -1011,15 +1006,30 @@ import {
           dirty = true;
           pullStale = true;
         }
-        // While hovering (and not dragging), the rest of the graph and then the hovered group
-        // ease to a stop; the hovered group stops at once if the mouse sets off down a link. Once
-        // both have, the physics isn't stepped at all; the hovered group still moves against the
+        // While hovering or dragging, the rest of the graph and then the hovered group ease to a
+        // stop; a drag restarts the clock (syncPhysics). Once both have, the physics isn't stepped at all; the hovered group still moves against the
         // mouse (shiftFocus).
+        if (dragged && pointer) {
+          // Re-pin every frame, so the held node sits exactly under the pointer.
+          var w = screenToWorld(pointer.last[0], pointer.last[1]);
+          // Moving the held node is like hovering it afresh: its neighbourhood gathers around
+          // where it is now, and the physics runs again before settling as it does for a hover.
+          var moved = Math.hypot(w[0] - dragged.x, w[1] - dragged.y);
+          if (moved > DRAG_WAKE_PIXELS / Math.max(fit.k, 1e-9)) {
+            settleStart = lastTime;
+            simulation.alpha(Math.max(simulation.alpha(), 0.3));
+          }
+          dragged.fx = dragged.x = w[0];
+          dragged.fy = dragged.y = w[1];
+          focusPoint = [w[0], w[1]];
+          simulation.focusCentre(focusPoint);
+          dirty = true;
+        }
         var still = false;
         updateKeepBox();
-        if (hoveredNodeId !== null && !dragged) {
+        if (hoveredNodeId !== null || dragged) {
           var elapsed = lastTime - settleStart;
-          var focusMotion = travelling ? 0 : settleFactor(elapsed, focusHold, settleFade);
+          var focusMotion = settleFactor(elapsed, focusHold, settleFade);
           var restMotion = settleFactor(elapsed, restHold, settleFade);
           simulation.settle(focusMotion, restMotion);
           // Settled, but still stepped while a neighbour is out of view, so it is brought back.
@@ -1034,13 +1044,6 @@ import {
           simulation.tick();
           dirty = true;
           pullStale = true;
-        }
-        if (dragged && pointer) {
-          // Re-pin every frame, so the held node sits exactly under the pointer.
-          var w = screenToWorld(pointer.last[0], pointer.last[1]);
-          dragged.fx = dragged.x = w[0];
-          dragged.fy = dragged.y = w[1];
-          dirty = true;
         }
 
         if (dirty) {

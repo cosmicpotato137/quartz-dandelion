@@ -145,9 +145,9 @@ interface D3Config {
     linkForce: number;
     /** Length links settle at (30 to 500) */
     linkDistance: number;
-    /** While hovering, milliseconds the rest of the graph moves before easing to a stop */
+    /** While hovering or dragging, milliseconds the rest of the graph moves before easing to a stop */
     hoverRestHold: number;
-    /** While hovering, milliseconds the hovered neighbourhood moves before easing to a stop */
+    /** While hovering or dragging, milliseconds the hovered neighbourhood moves before easing to a stop */
     hoverFocusHold: number;
     /** Milliseconds hover settling takes to ease motion down to nothing */
     hoverSettleFade: number;
@@ -211,8 +211,7 @@ way, so a neighbour comes to meet a mouse heading for it. Moving back towards th
 they are never pushed out against the edge. With the `focus` lens, the hovered node's neighbours are also kept where the
 lens draws them at least their plain size: hover a node near the edge and its neighbours swing round to the open side
 instead of being squeezed against the rim and fading out. A hovered node keeps the hover while the pointer is on it, even if a neighbour drifts
-underneath, and also while the pointer stays within `hoverLinkSlack` pixels of one of its highlighted links. That lets you travel down a link: the hovered group
-holds still as soon as you leave the node along a link, and reaching the neighbour at the other end hovers it instead,
+underneath, and also while the pointer stays within `hoverLinkSlack` pixels of one of its highlighted links. That lets you travel down a link: reaching the neighbour at the other end hovers it instead,
 which highlights its own neighbourhood and runs the physics again. Other nodes on the way can't take the hover. Moving
 off every highlighted link ends the hover, which releases the pin and joins the groups back into one layout.
 
@@ -251,8 +250,8 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | ------------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `display.hoverLinkSlack` | `14`    | Pixels the pointer may stray from one of the hovered node's highlighted links and keep the hover, so it can travel down the link to the neighbour at the other end, which then takes the hover. 0 keeps the hover only on the node.                                                    |
 | `display.hoverShift`     | `1`     | How far the highlighted nodes move against the mouse while hovering, as a multiple of how far the mouse moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them where they are. Only a mouse moving away from the middle of the graph shifts them. |
-| `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover starts before it eases to a stop.                                                                                                                                                                                        |
-| `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered node's neighbourhood keeps moving before it eases to a stop. It stops at once when the pointer sets off down one of its links.                                                                                                                                |
+| `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover or drag starts before it eases to a stop.                                                                                                                                                                                |
+| `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered or dragged node's neighbourhood keeps moving before it eases to a stop.                                                                                                                                                                                       |
 | `forces.hoverSettleFade` | `1000`  | Milliseconds either group takes to ease from moving to standing still. 0 stops it at once.                                                                                                                                                                                             |
 
 These existing settings also change how the lens looks:

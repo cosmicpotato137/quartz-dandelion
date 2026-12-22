@@ -97,13 +97,13 @@ export interface GraphForceOptions {
   /** Length links settle at when nothing else is pulling on them. Obsidian's slider runs from 30 to 500. */
   linkDistance: number;
   /**
-   * While a node is hovered, milliseconds the rest of the graph keeps moving before it eases to a
-   * stop over `hoverSettleFade`.
+   * While a node is hovered or dragged, milliseconds the rest of the graph keeps moving before it
+   * eases to a stop over `hoverSettleFade`.
    */
   hoverRestHold: number;
   /**
-   * While a node is hovered, milliseconds its neighbourhood keeps moving before it eases to a stop
-   * over `hoverSettleFade`. It stops at once when the pointer sets off down one of its links.
+   * While a node is hovered or dragged, milliseconds its neighbourhood keeps moving before it eases
+   * to a stop over `hoverSettleFade`.
    */
   hoverFocusHold: number;
   /** Milliseconds over which hover settling eases the motion down to nothing. 0 stops at once. */
