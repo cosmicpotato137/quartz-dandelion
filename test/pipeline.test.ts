@@ -33,17 +33,22 @@ import {
   ARROW_STRIDE,
   BACKGROUND,
   BASE_BLEND_PX,
+  CELL_STRIDE,
+  CELL_TINT,
+  DEFAULT_CELL_PX,
   DIM_FADE,
   FIELD_STRIDE,
   HIGHLIGHT,
   InstanceBuffer,
   LABEL_STRIDE,
   NODE_STRIDE,
+  RECEDING,
   SHAPE_DISC,
   applyHover,
   activeLinkDistance,
   approach,
   buildScene,
+  layerOpacities,
   distanceToSegment,
   hitTest,
   hoverTarget,
@@ -498,31 +503,38 @@ describe("hover fade", () => {
     expect(input.links.map((l) => l.highlight)).toEqual([0.5, 0.5, 0.5]);
   });
 
-  it("draws a hover that has just begun the same as no hover", () => {
+  it("puts a hover that has just begun in front at once, without changing colour", () => {
     const input = setup({ arrows: true });
     const before = buildScene(input);
-    const plain = {
-      field: Array.from(bgOf(before).field.view()),
-      nodes: Array.from(bgOf(before).nodes.view()),
-      labels: labelAlphas(before),
-    };
     applyHover(input.nodes, input.links, "a");
     for (const n of input.nodes) n.highlight = 0;
     for (const l of input.links) l.highlight = 0;
     input.hoveredId = "a";
     input.hoverAmount = 0;
     const scene = buildScene(input);
-    // The highlighted elements already sit in their own layer, but nothing has changed colour.
-    const fields = [...bgOf(scene).field.view(), ...hlOf(scene).field.view()];
-    expect(fields.length).toBe(plain.field.length);
-    expect(labelAlphas(scene).sort()).toEqual(plain.labels.sort());
-    const nodeColours = (s: ReturnType<typeof buildScene>) =>
-      [bgOf(s).nodes, hlOf(s).nodes]
-        .flatMap((buf) =>
-          Array.from({ length: buf.count }, (_v, i) => rgbAt(buf.data, i * NODE_STRIDE + 4)),
-        )
-        .map((c) => c.join());
-    expect(nodeColours(scene).sort()).toEqual(nodeColours(before).sort());
+    // The background membrane is drawn just as before, with no hover (bar the hovered node moving
+    // last), so its look fades from there...
+    const records = (buf: InstanceBuffer) =>
+      Array.from({ length: buf.count }, (_v, i) =>
+        Array.from(buf.data.subarray(i * buf.stride, (i + 1) * buf.stride)).join(),
+      ).sort();
+    expect(records(bgOf(scene).field)).toEqual(records(bgOf(before).field));
+    expect(labelAlphas(scene)).toEqual(labelAlphas(before));
+    // ...but a, b and a -> b are already in front of it, opaque and in the same colours; only c
+    // and b -> c are left behind.
+    expect(bgOf(scene).nodes.count).toBe(1);
+    expect(bgOf(scene).arrows.count).toBe(1);
+    const lit = hlOf(scene).nodes;
+    expect(lit.count).toBe(2);
+    expect([lit.data[0], lit.data[NODE_STRIDE]]).toEqual([100, 0]);
+    expect([lit.data[11], lit.data[NODE_STRIDE + 11]]).toEqual([1, 1]);
+    expect(rgbAt(lit.data, 4)).toEqual(blue.map(Math.fround));
+    expect(rgbAt(lit.data, NODE_STRIDE + 4)).toEqual(red.map(Math.fround));
+    expect(hlOf(scene).field.count).toBe(3);
+    expect(rgbAt(hlOf(scene).field.data, 2 * FIELD_STRIDE + 7)).toEqual(
+      palette.lightgray.map(Math.fround),
+    );
+    expect(hlOf(scene).arrows.count).toBe(2);
   });
 
   it("dims, colours and labels part of the way mid-fade", () => {
@@ -533,10 +545,15 @@ describe("hover fade", () => {
     stepHighlight(input.nodes, input.links, 0.5);
     input.hoverAmount = 0.5;
     const scene = buildScene(input);
-    // c is dimmed half as far as a full hover dims it.
-    const c = bgOf(scene).nodes;
-    expect(c.count).toBe(1);
-    expect(rgbAt(c.data, 4)).toEqual(mixRgb(red, palette.light, DIM_FADE * 0.5).map(Math.fround));
+    // c, alone in the background, is dimmed half as far as a full hover dims it.
+    const bgNodes = bgOf(scene).nodes;
+    expect(bgNodes.count).toBe(1);
+    const c = 0;
+    expect(Array.from(bgNodes.data.subarray(c, c + 2))).toEqual([0, 100]);
+    expect(rgbAt(bgNodes.data, c + 4)).toEqual(
+      mixRgb(red, palette.light, DIM_FADE * 0.5).map(Math.fround),
+    );
+    expect(bgNodes.data[c + 11]).toBe(1);
     // The hovered a, drawn last, is still faded the rest of the way: a quarter of a full dim.
     const lit = hlOf(scene).nodes;
     expect(rgbAt(lit.data, NODE_STRIDE + 4).map((v) => +v.toFixed(5))).toEqual(
@@ -555,25 +572,71 @@ describe("hover fade", () => {
     expect(alphas[2]).toBeCloseTo(0.75); // a
   });
 
-  it("keeps a neighbourhood that is fading out in the highlight layer until it is gone", () => {
-    const input = setup({ organic: false });
+  it("switches which layer is in front at once and crossfades only the look", () => {
+    // An active element is opaque in front from the start, over a background copy fading out.
+    expect(layerOpacities(true, 0)).toEqual([0, 1, 1]);
+    expect(layerOpacities(true, 0.25)).toEqual([0, 0.75, 1]);
+    expect(layerOpacities(true, 1)).toEqual([0, 0, 1]);
+    // An inactive one is behind everything active at once: an opaque copy behind the whole
+    // background until it is gone, under a background copy fading in.
+    expect(layerOpacities(false, 1)).toEqual([1, 0, 0]);
+    expect(layerOpacities(false, 0.25)).toEqual([1, 0.75, 0]);
+    expect(layerOpacities(false, 0)).toEqual([0, 1, 0]);
+  });
+
+  it("draws a membrane fading between the layers in each, by its opacity there", () => {
+    const input = setup();
     applyHover(input.nodes, input.links, "c");
     stepHighlight(input.nodes, input.links, 1);
-    // The hover leaves: b -> c is still half lit, so it stays over the background.
+    // The hover leaves: b, c and b -> c are half lit. They drop behind the background at once, in
+    // their own membrane, and fade in over it in the background's.
     applyHover(input.nodes, input.links, null);
     input.hoveredId = null;
     stepHighlight(input.nodes, input.links, 0.5);
     input.hoverAmount = 0.5;
+    const layer = (scene: ReturnType<typeof buildScene>, index: number) => scene.layers[index]!;
+    const values = (buf: InstanceBuffer, stride: number, at: number) =>
+      Array.from({ length: buf.count }, (_v, i) => buf.data[i * stride + at]);
+    const organic = buildScene(input);
+    expect(layer(organic, HIGHLIGHT).field.count + layer(organic, HIGHLIGHT).nodes.count).toBe(0);
+    // Receding: the membrane of b, c, then b -> c, opaque and without a halo.
+    expect(values(layer(organic, RECEDING).field, FIELD_STRIDE, 12)).toEqual([1, 1, 1]);
+    expect(layer(organic, RECEDING).glow).toBe(0);
+    // Background: a, b, c, then a -> b and b -> c, the receding ones half faded in.
+    expect(values(bgOf(organic).field, FIELD_STRIDE, 12)).toEqual([1, 0.5, 0.5, 1, 0.5]);
+    // Nodes look the same in any layer, so they are simply back in the background, opaque.
+    expect(layer(organic, RECEDING).nodes.count).toBe(0);
+    expect(values(bgOf(organic).nodes, NODE_STRIDE, 11)).toEqual([1, 1, 1]);
+    // So are plain lines and arrows.
+    input.options = { ...input.options, organic: false, arrows: true };
+    const plain = buildScene(input);
+    expect(layer(plain, RECEDING).lines.count + layer(plain, RECEDING).arrows.count).toBe(0);
+    expect(values(bgOf(plain).lines, 8, 7)).toEqual([1, 1]);
+  });
+
+  it("leaves only the background once a fade out ends", () => {
+    const input = setup();
+    applyHover(input.nodes, input.links, "c");
+    stepHighlight(input.nodes, input.links, 1);
+    applyHover(input.nodes, input.links, null);
+    input.hoveredId = null;
+    stepHighlight(input.nodes, input.links, 0.5);
     let scene = buildScene(input);
-    expect(hlOf(scene).lines.count).toBe(1);
-    expect(hlOf(scene).nodes.count).toBe(2);
+    expect(scene.layers[RECEDING]!.field.count).toBe(3);
     expect(stepHighlight(input.nodes, input.links, 0.5)).toBe(false);
     input.hoverAmount = 0;
     scene = buildScene(input, scene);
-    expect(hlOf(scene).lines.count + hlOf(scene).nodes.count).toBe(0);
-    expect(Array.from(bgOf(scene).lines.data.subarray(4, 7))).toEqual(
-      palette.lightgray.map(Math.fround),
-    );
+    for (const index of [RECEDING, HIGHLIGHT]) {
+      expect(scene.layers[index]!.field.count + scene.layers[index]!.nodes.count).toBe(0);
+    }
+    // a -> b and b -> c, plain light grey and opaque.
+    const links = bgOf(scene).field;
+    for (const o of [3 * FIELD_STRIDE, 4 * FIELD_STRIDE]) {
+      expect(Array.from(links.data.subarray(o + 7, o + 10))).toEqual(
+        palette.lightgray.map(Math.fround),
+      );
+      expect(links.data[o + 12]).toBe(1);
+    }
   });
 });
 
@@ -1239,5 +1302,72 @@ describe("packShelves", () => {
         expect(overlap).toBe(false);
       }
     }
+  });
+});
+
+describe("cells", () => {
+  const cells = { organicStyle: "cells" as const, cellSize: 6 };
+  const records = (buf: InstanceBuffer, stride: number) =>
+    Array.from({ length: buf.count }, (_v, i) =>
+      Array.from(buf.data.subarray(i * stride, (i + 1) * stride)),
+    );
+
+  it("grows each node's blob into a light cell, and records the cells for the walls", () => {
+    const scene = buildScene(setup(cells));
+    expect(scene.membrane).toEqual({ style: "cells", blend: BASE_BLEND_PX, edgeWidth: 0.5 });
+    const layer = scene.layers[BACKGROUND];
+    // a, b (radius 20) and c, each reaching cellSize past its node, then the two drawn links.
+    const field = records(layer.field, FIELD_STRIDE);
+    expect(field.length).toBe(5);
+    expect(field.slice(0, 3).map((r) => r[5])).toEqual([16, 26, 16]);
+    // A node's cell is light grey, tinted a little towards the node's own colour.
+    const tinted = mixRgb(palette.lightgray, red, CELL_TINT);
+    expect(field[0]!.slice(7, 10).map((v) => +v.toFixed(5))).toEqual(
+      tinted.map((v) => +v.toFixed(5)),
+    );
+    // Links are unchanged: they flare from the node itself, not its cell.
+    expect(field[3]!.slice(5, 7)).toEqual([5.5, 11]);
+    expect(records(layer.cells, CELL_STRIDE)).toEqual([
+      [0, 0, 16, 0],
+      [100, 0, 26, 0],
+      [0, 100, 16, 0],
+    ]);
+    expect(layer.lines.count).toBe(0);
+  });
+
+  it("defaults to cells DEFAULT_CELL_PX past their nodes, shrinking as they vanish", () => {
+    const input = setup({ organicStyle: "cells" });
+    input.nodes[0]!.screen.visibility = 0.5;
+    const c = buildScene(input).layers[BACKGROUND].cells;
+    expect([c.data[2], c.data[CELL_STRIDE + 2]]).toEqual([
+      (10 + DEFAULT_CELL_PX) * 0.5,
+      20 + DEFAULT_CELL_PX,
+    ]);
+  });
+
+  it("puts cells in every layer their membrane is drawn in", () => {
+    const input = setup(cells);
+    applyHover(input.nodes, input.links, "c");
+    stepHighlight(input.nodes, input.links, 1);
+    applyHover(input.nodes, input.links, null);
+    input.hoveredId = null;
+    stepHighlight(input.nodes, input.links, 0.5);
+    const scene = buildScene(input);
+    const xs = (index: number) => records(scene.layers[index]!.cells, CELL_STRIDE).map((r) => r[0]);
+    // b and c recede, and fade back into the background with a.
+    expect(xs(RECEDING)).toEqual([100, 0]);
+    expect(xs(BACKGROUND)).toEqual([0, 100, 0]);
+    expect(scene.layers[HIGHLIGHT].cells.count).toBe(0);
+  });
+
+  it("keeps plain goo unless asked, and clears the cells when a reused scene stops using them", () => {
+    const goo = buildScene(setup());
+    expect(goo.membrane!.style).toBe("goo");
+    expect(goo.layers[BACKGROUND].cells.count).toBe(0);
+    expect(records(goo.layers[BACKGROUND].field, FIELD_STRIDE)[0]![5]).toBe(10);
+    const scene = buildScene(setup(cells));
+    buildScene(setup({ ...cells, organic: false }), scene);
+    expect(scene.membrane).toBeNull();
+    expect(scene.layers[BACKGROUND].cells.count).toBe(0);
   });
 });

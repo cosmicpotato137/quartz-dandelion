@@ -1,11 +1,14 @@
-// Stage 2: draw a Scene into one WebGL2 canvas. Back to front, for each layer (the background, then
-// the hover highlight): membrane (field accumulation, then composite) or plain lines, arrows,
-// nodes. Then labels, over everything.
+// Stage 2: draw a Scene into one WebGL2 canvas. Back to front, for each layer (a neighbourhood whose
+// hover is fading out, the background, then the hover highlight): membrane (field accumulation;
+// with cells, the nearest and next nearest cell; then composite) or plain lines, arrows, nodes.
+// Then labels, over everything.
 
 import {
   ARROW_FS,
   ARROW_VS,
-  COMPOSITE_FS,
+  CELL_FS,
+  CELL_ROW,
+  CELL_VS,
   FIELD_CUTOFF,
   FIELD_FS,
   FIELD_VS,
@@ -16,15 +19,19 @@ import {
   LINE_VS,
   NODE_FS,
   NODE_VS,
+  compositeShader,
 } from "./shaders";
 import { labelClipFeather } from "./lens";
 import {
   ARROW_STRIDE,
+  CELL_STRIDE,
+  CELL_WALL_REACH,
   FIELD_STRIDE,
   LABEL_STRIDE,
   LINE_STRIDE,
   NODE_STRIDE,
   type InstanceBuffer,
+  type OrganicStyle,
   type Scene,
   type SceneLayer,
 } from "./scene";
@@ -54,13 +61,41 @@ interface Pass {
   u: Record<string, WebGLUniformLocation | null>;
 }
 
-/** The organic membrane: the field pass, its half-float target, and the composite that shades it. */
+/** A program drawn without instance data. */
+interface Program {
+  program: WebGLProgram;
+  vao: WebGLVertexArrayObject;
+  u: Pass["u"];
+}
+
+/**
+ * Walls between cells: the cell program, drawn twice into integer targets that share one depth
+ * buffer (the nearest cell at each pixel, then the next nearest). Each layer has its own texture of
+ * cells, which both passes and the composite read.
+ */
+interface Cells {
+  pass: Program;
+  ids: [WebGLTexture, WebGLTexture];
+  fbos: [WebGLFramebuffer, WebGLFramebuffer];
+  depth: WebGLRenderbuffer;
+  data: ({ texture: WebGLTexture; rows: number } | undefined)[];
+}
+
+/**
+ * The organic membrane: the field pass, its half-float targets (the field and colour, and the
+ * opacity), the composite that shades it, and the walls between cells when asked for.
+ */
 interface Membrane {
   field: Pass;
   fbo: WebGLFramebuffer;
   texture: WebGLTexture;
-  composite: { program: WebGLProgram; vao: WebGLVertexArrayObject; u: Pass["u"] };
+  opacity: WebGLTexture;
+  composite: Program;
+  cells: Cells | null;
 }
+
+const NO_CELL = new Uint32Array(4);
+const FAR = new Float32Array([1]);
 
 interface Resources {
   buffers: WebGLBuffer[];
@@ -108,7 +143,7 @@ function setupResources(
   gl: WebGL2RenderingContext,
   pixelWidth: number,
   pixelHeight: number,
-  organic: boolean,
+  style: OrganicStyle | null,
 ): Resources {
   const buffers: WebGLBuffer[] = [];
   function staticBuffer(data: number[]) {
@@ -202,20 +237,71 @@ function setupResources(
   gl.bindTexture(gl.TEXTURE_2D, atlas);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
 
-  // The membrane needs a half-float render target. Without one, links fall back to lines. Its
-  // canvas-sized target is skipped altogether when the graph isn't organic.
-  let membrane: Membrane | null = null;
-  if (organic && gl.getExtension("EXT_color_buffer_float")) {
-    const texture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, pixelWidth, pixelHeight);
+  // A canvas-sized render target.
+  function target(format: number) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, pixelWidth, pixelHeight);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  }
+  function program(vs: string, fs: string, names: string[]): Program {
+    const p = compile(gl, vs, fs);
+    return { program: p, vao: gl.createVertexArray(), u: uniforms(gl, p, names) };
+  }
+
+  // Integer targets and a float depth buffer for the walls between cells; null if they won't do.
+  function setupCells(): Cells | null {
+    const ids: [WebGLTexture, WebGLTexture] = [target(gl.R32UI), target(gl.R32UI)];
+    const depth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, pixelWidth, pixelHeight);
+    let complete = true;
+    const fbos = ids.map((t) => {
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+      complete &&= gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      return fbo;
+    }) as [WebGLFramebuffer, WebGLFramebuffer];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!complete) {
+      for (const fbo of fbos) gl.deleteFramebuffer(fbo);
+      for (const t of ids) gl.deleteTexture(t);
+      gl.deleteRenderbuffer(depth);
+      return null;
+    }
+    const cellPass = program(CELL_VS, CELL_FS, [
+      ...VIEW_UNIFORMS,
+      "u_cells",
+      "u_first",
+      "u_skipFirst",
+      "u_reach",
+      "u_depthScale",
+    ]);
+    gl.bindVertexArray(cellPass.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, centredQuad);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+    return { pass: cellPass, ids, fbos, depth, data: [] };
+  }
+
+  // The membrane needs a half-float render target. Without one, links fall back to lines. Its
+  // canvas-sized targets are skipped altogether when the graph isn't organic.
+  let membrane: Membrane | null = null;
+  if (style && gl.getExtension("EXT_color_buffer_float")) {
+    const texture = target(gl.RGBA16F);
+    const opacity = target(gl.R16F);
     const fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, opacity, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     if (complete) {
@@ -230,19 +316,20 @@ function setupResources(
           [3, 2, 5],
           [4, 3, 7],
           [5, 2, 10],
+          [6, 1, 12],
         ],
         ["u_pad", "u_blend", "u_edge"],
       );
-      const program = compile(gl, FULLSCREEN_VS, COMPOSITE_FS);
-      const composite = {
-        program,
-        vao: gl.createVertexArray(),
-        u: uniforms(gl, program, ["u_field", "u_blend", "u_dpr", "u_glow"]),
-      };
-      membrane = { field, fbo, texture, composite };
+      // Without the cells' targets, the membrane is drawn without walls.
+      const cells = style === "cells" ? setupCells() : null;
+      const names = ["u_field", "u_opacity", "u_blend", "u_dpr", "u_glow"];
+      if (cells) names.push("u_cells", "u_first", "u_second", "u_size", "u_wall", "u_reach");
+      const composite = program(FULLSCREEN_VS, compositeShader(!!cells), names);
+      membrane = { field, fbo, texture, opacity, composite, cells };
     } else {
       gl.deleteFramebuffer(fbo);
       gl.deleteTexture(texture);
+      gl.deleteTexture(opacity);
     }
   }
 
@@ -252,27 +339,37 @@ function setupResources(
 function deleteResources(gl: WebGL2RenderingContext, r: Resources) {
   for (const b of r.buffers) gl.deleteBuffer(b);
   const m = r.membrane;
-  for (const p of [r.line, r.arrow, r.node, r.label, ...(m ? [m.field, m.composite] : [])]) {
+  const programs: Program[] = [r.line, r.arrow, r.node, r.label];
+  if (m) programs.push(m.field, m.composite, ...(m.cells ? [m.cells.pass] : []));
+  for (const p of programs) {
     gl.deleteProgram(p.program);
     gl.deleteVertexArray(p.vao);
   }
   if (m) {
     gl.deleteFramebuffer(m.fbo);
     gl.deleteTexture(m.texture);
+    gl.deleteTexture(m.opacity);
+  }
+  const c = m?.cells;
+  if (c) {
+    for (const fbo of c.fbos) gl.deleteFramebuffer(fbo);
+    for (const t of c.ids) gl.deleteTexture(t);
+    for (const d of c.data) if (d) gl.deleteTexture(d.texture);
+    gl.deleteRenderbuffer(c.depth);
   }
   gl.deleteTexture(r.atlas);
 }
 
 /**
- * Sizes `canvas` to `width` x `height` CSS pixels at `dpr` and sets up every pass, the membrane's
- * only if `organic`. Returns null when the browser has no WebGL2.
+ * Sizes `canvas` to `width` x `height` CSS pixels at `dpr` and sets up every pass, and the
+ * membrane in `style` (none when null). Returns null when the browser has no WebGL2.
  */
 export function createRenderer(
   canvas: HTMLCanvasElement,
   width: number,
   height: number,
   dpr: number,
-  organic = true,
+  style: OrganicStyle | null = "goo",
 ): Renderer | null {
   const pixelWidth = Math.max(1, Math.round(width * dpr));
   const pixelHeight = Math.max(1, Math.round(height * dpr));
@@ -291,7 +388,7 @@ export function createRenderer(
   if (!context) return null;
   const gl: WebGL2RenderingContext = context;
 
-  let res: Resources | null = setupResources(gl, pixelWidth, pixelHeight, organic);
+  let res: Resources | null = setupResources(gl, pixelWidth, pixelHeight, style);
   let atlasSource: TexImageSource | null = null;
   let destroyed = false;
 
@@ -316,7 +413,7 @@ export function createRenderer(
   function onRestored() {
     if (destroyed) return;
     try {
-      res = setupResources(gl, pixelWidth, pixelHeight, organic);
+      res = setupResources(gl, pixelWidth, pixelHeight, style);
       uploadAtlas();
       renderer.onRestored?.();
     } catch (err) {
@@ -331,7 +428,7 @@ export function createRenderer(
     gl.bufferData(gl.ARRAY_BUFFER, buf.view(), gl.DYNAMIC_DRAW);
   }
 
-  function useView(p: Pass) {
+  function useView(p: Program) {
     gl.useProgram(p.program);
     gl.uniform2f(p.u["u_size"] ?? null, width, height);
   }
@@ -360,13 +457,86 @@ export function createRenderer(
       const m = scene.membrane;
       const blend = Math.max(m?.blend ?? 0, 1e-3);
 
+      // Layer `index`'s cells, uploaded into its own texture (grown as needed), so a later layer's
+      // upload never waits on an earlier layer's draws.
+      function cellTexture(cells: Cells, index: number, buf: InstanceBuffer) {
+        const rows = Math.max(1, Math.ceil(buf.count / CELL_ROW));
+        let slot = cells.data[index];
+        if (!slot || slot.rows < rows) {
+          if (slot) gl.deleteTexture(slot.texture);
+          slot = { texture: gl.createTexture(), rows: Math.max(rows, 2 * (slot?.rows ?? 0)) };
+          cells.data[index] = slot;
+          gl.bindTexture(gl.TEXTURE_2D, slot.texture);
+          gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            gl.RGBA32F,
+            CELL_ROW,
+            slot.rows,
+            0,
+            gl.RGBA,
+            gl.FLOAT,
+            null,
+          );
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, slot.texture);
+        // Whole rows, then what is left over.
+        const full = Math.floor(buf.count / CELL_ROW);
+        const rest = buf.count - full * CELL_ROW;
+        if (full > 0) {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CELL_ROW, full, gl.RGBA, gl.FLOAT, buf.data, 0);
+        }
+        if (rest > 0) {
+          const offset = full * CELL_ROW * CELL_STRIDE;
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rest, 1, gl.RGBA, gl.FLOAT, buf.data, offset);
+        }
+        return slot.texture;
+      }
+
+      // Leaves each pixel's nearest cell, then its next nearest, in the cells' two targets. Each
+      // cell is a quad with its power distance as depth; the second pass skips the first's cell.
+      // Returns the layer's cell texture.
+      function findCells(cells: Cells, layer: SceneLayer, index: number) {
+        const data = cellTexture(cells, index, layer.cells);
+        const p = cells.pass;
+        gl.disable(gl.BLEND);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        useView(p);
+        gl.uniform1i(p.u["u_cells"] ?? null, 2);
+        gl.uniform1i(p.u["u_first"] ?? null, 3);
+        gl.uniform1f(p.u["u_reach"] ?? null, CELL_WALL_REACH);
+        // Power distances on the canvas stay well within +-(width + height)^2.
+        gl.uniform1f(p.u["u_depthScale"] ?? null, 0.5 / (width + height) ** 2);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, data);
+        gl.bindVertexArray(p.vao);
+        for (const k of [0, 1] as const) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, cells.fbos[k]);
+          gl.clearBufferuiv(gl.COLOR, 0, NO_CELL);
+          gl.clearBufferfv(gl.DEPTH, 0, FAR);
+          if (layer.cells.count === 0) continue;
+          // The first pass's result, for the second to skip. The first pass is given the other
+          // target, so no texture a pass samples is one it draws into.
+          gl.activeTexture(gl.TEXTURE3);
+          gl.bindTexture(gl.TEXTURE_2D, cells.ids[k === 0 ? 1 : 0]);
+          gl.uniform1f(p.u["u_skipFirst"] ?? null, k);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, layer.cells.count);
+        }
+        gl.disable(gl.DEPTH_TEST);
+        gl.enable(gl.BLEND);
+        return data;
+      }
+
       // The field is summed in its own target, then shaded onto the canvas.
-      function drawMembrane(membrane: Membrane, field: InstanceBuffer, glow: number) {
+      function drawMembrane(membrane: Membrane, layer: SceneLayer, index: number) {
         if (!m) return;
         gl.bindFramebuffer(gl.FRAMEBUFFER, membrane.fbo);
         gl.clear(gl.COLOR_BUFFER_BIT);
         const p = membrane.field;
-        upload(p, field);
+        upload(p, layer.field);
         useView(p);
         // Cover the whole falloff plus a couple of pixels for antialiasing.
         gl.uniform1f(p.u["u_pad"] ?? null, FIELD_CUTOFF * blend + 2);
@@ -374,7 +544,10 @@ export function createRenderer(
         gl.uniform1f(p.u["u_edge"] ?? null, m.edgeWidth);
         gl.blendFunc(gl.ONE, gl.ONE);
         gl.bindVertexArray(p.vao);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, field.count);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, layer.field.count);
+
+        const cells = membrane.cells;
+        const cellData = cells ? findCells(cells, layer, index) : null;
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -383,19 +556,34 @@ export function createRenderer(
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, membrane.texture);
         gl.uniform1i(c.u["u_field"] ?? null, 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, membrane.opacity);
+        gl.uniform1i(c.u["u_opacity"] ?? null, 1);
         gl.uniform1f(c.u["u_blend"] ?? null, blend);
         gl.uniform1f(c.u["u_dpr"] ?? null, dpr);
-        gl.uniform1f(c.u["u_glow"] ?? null, glow);
+        gl.uniform1f(c.u["u_glow"] ?? null, layer.glow);
+        if (cells && cellData) {
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D, cellData);
+          gl.uniform1i(c.u["u_cells"] ?? null, 2);
+          gl.activeTexture(gl.TEXTURE3);
+          gl.bindTexture(gl.TEXTURE_2D, cells.ids[0]);
+          gl.uniform1i(c.u["u_first"] ?? null, 3);
+          gl.activeTexture(gl.TEXTURE4);
+          gl.bindTexture(gl.TEXTURE_2D, cells.ids[1]);
+          gl.uniform1i(c.u["u_second"] ?? null, 4);
+          gl.uniform2f(c.u["u_size"] ?? null, width, height);
+          gl.uniform1f(c.u["u_wall"] ?? null, m.edgeWidth);
+          gl.uniform1f(c.u["u_reach"] ?? null, CELL_WALL_REACH);
+        }
         gl.bindVertexArray(c.vao);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
 
       // Each layer is drawn whole before the next, so nothing in the background ends up on top of
       // the highlight.
-      function drawLayer(layer: SceneLayer) {
-        if (layer.field.count > 0 && r.membrane) {
-          drawMembrane(r.membrane, layer.field, layer.glow);
-        }
+      function drawLayer(layer: SceneLayer, index: number) {
+        if (layer.field.count > 0 && r.membrane) drawMembrane(r.membrane, layer, index);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
         if (layer.lines.count > 0) {
@@ -426,7 +614,7 @@ export function createRenderer(
         }
       }
 
-      for (const layer of scene.layers) drawLayer(layer);
+      scene.layers.forEach(drawLayer);
 
       if (scene.labels.count > 0 && atlasSource) {
         const p = r.label;

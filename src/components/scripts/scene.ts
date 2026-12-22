@@ -1,5 +1,6 @@
 // Stage 1c: each frame, turn the lens-projected nodes into flat instance buffers, one per render
-// pass in each of two depth layers (the background, then the hover highlight). Everything here is
+// pass in each of three depth layers (a neighbourhood whose hover is fading out, the background,
+// then the hover highlight). Everything here is
 // plain data in screen pixels, so the WebGL renderer only uploads and draws. Effect sizes (membrane
 // smoothing, glow, link width, arrows) are fixed in pixels, so they look the same wherever the lens
 // makes nodes bigger or smaller.
@@ -43,8 +44,10 @@ export class InstanceBuffer {
 }
 
 // Record layouts, which the renderer's vertex attributes mirror. All positions are CSS pixels.
-/** type, p0 (2), p1 (2), radii (2), colour (3), visibility at p0 and p1 (2). */
-export const FIELD_STRIDE = 12;
+/** type, p0 (2), p1 (2), radii (2), colour (3), visibility at p0 and p1 (2), opacity. */
+export const FIELD_STRIDE = 13;
+/** Cells: centre (2), radius, unused. The renderer reads these from a texture, one RGBA texel each. */
+export const CELL_STRIDE = 4;
 /** p0 (2), p1 (2), rgba (4). */
 export const LINE_STRIDE = 8;
 /** tip (2), unit direction (2), size, rgba (4). */
@@ -68,6 +71,22 @@ export const DIM_FADE = 0.8;
 
 /** Membrane smoothing distance at organicBlend 1, in CSS pixels. */
 export const BASE_BLEND_PX = 5;
+
+/** How far a cell reaches past its node when cellSize isn't given, in CSS pixels. */
+export const DEFAULT_CELL_PX = 10;
+
+/** How far each cell's colour is tinted towards its node's colour. */
+export const CELL_TINT = 0.15;
+
+/** How far past its cells a wall reaches, in CSS pixels: it fades out over the second half. */
+export const CELL_WALL_REACH = 24;
+
+/**
+ * How the membrane is drawn. Both melt nodes and links together with smooth joins. `"cells"` also
+ * gives each node a light blob, its cell, a little bigger than the node, and divides the membrane
+ * between cells with straight walls, like bubbles packed in goo.
+ */
+export type OrganicStyle = "goo" | "cells";
 
 /** Where a label sits in the text atlas, and its size in CSS pixels at scale 1. */
 export interface LabelRect {
@@ -133,6 +152,10 @@ export interface SceneOptions {
   organic: boolean;
   organicBlend: number;
   organicGlow: number;
+  /** Defaults to "goo". */
+  organicStyle?: OrganicStyle;
+  /** Cells: CSS pixels each cell reaches past its node. Defaults to `DEFAULT_CELL_PX`. */
+  cellSize?: number;
   linkThickness: number;
   arrows: boolean;
   textFadeThreshold: number;
@@ -160,19 +183,28 @@ export interface Fit {
 export interface SceneLayer {
   /** Opacity of the soft halo around this layer's membrane. */
   glow: number;
+  /** Nodes and links, summed into the membrane's field. */
   field: InstanceBuffer;
+  /** Cells: one per node, for the walls between them. */
+  cells: InstanceBuffer;
   lines: InstanceBuffer;
   arrows: InstanceBuffer;
   nodes: InstanceBuffer;
 }
 
 /** Index into `Scene.layers`. */
-export const BACKGROUND = 0;
-export const HIGHLIGHT = 1;
+export const RECEDING = 0;
+export const BACKGROUND = 1;
+export const HIGHLIGHT = 2;
+export const LAYER_COUNT = 3;
 
 export interface Scene {
-  /** Membrane settings, shared by both layers; null draws links as plain lines. */
-  membrane: { blend: number; edgeWidth: number } | null;
+  /**
+   * Membrane settings, shared by every layer; null draws links as plain lines. `blend` is the
+   * smoothing distance; `edgeWidth` is half the width of a link at its thinnest, and of a wall
+   * between cells.
+   */
+  membrane: { style: OrganicStyle; blend: number; edgeWidth: number } | null;
   /** Half the width of plain lines, in CSS pixels. */
   lineHalfWidth: number;
   labelColor: RGB;
@@ -182,12 +214,14 @@ export interface Scene {
    */
   labelClip: [number, number, number];
   /**
-   * Back to front: `BACKGROUND` holds everything that isn't highlighted, and `HIGHLIGHT` the hovered
-   * node, its links and its neighbours. Each has its own membrane, so a background link never melts
-   * into a highlighted one, and nothing in the background can be drawn over the highlight.
+   * Back to front: `RECEDING`, a neighbourhood whose highlight is fading out; `BACKGROUND`, everything
+   * that isn't highlighted; and `HIGHLIGHT`, the hovered node, its links and its neighbours. Each has
+   * its own membrane, so a background link never melts into a highlighted one, and nothing in the
+   * background can be drawn over the highlight. See `layerOpacities` for how an element fades from
+   * one to another.
    */
-  layers: [SceneLayer, SceneLayer];
-  /** Drawn last, over both layers. */
+  layers: [SceneLayer, SceneLayer, SceneLayer];
+  /** Drawn last, over every layer. */
   labels: InstanceBuffer;
 }
 
@@ -195,6 +229,7 @@ function createLayer(): SceneLayer {
   return {
     glow: 0,
     field: new InstanceBuffer(FIELD_STRIDE),
+    cells: new InstanceBuffer(CELL_STRIDE),
     lines: new InstanceBuffer(LINE_STRIDE),
     arrows: new InstanceBuffer(ARROW_STRIDE),
     nodes: new InstanceBuffer(NODE_STRIDE),
@@ -207,7 +242,7 @@ export function createScene(): Scene {
     lineHalfWidth: 0,
     labelColor: [0, 0, 0],
     labelClip: [0, 0, 0],
-    layers: [createLayer(), createLayer()],
+    layers: [createLayer(), createLayer(), createLayer()],
     labels: new InstanceBuffer(LABEL_STRIDE),
   };
 }
@@ -328,6 +363,25 @@ export function approach(value: number, target: number, step: number): number {
 /** How strongly `item` is drawn highlighted, eased: 0 not at all, 1 fully. */
 function highlightOf(item: RenderNode | RenderLink): number {
   return item.highlight === undefined ? (item.active ? 1 : 0) : smoothstep(0, 1, item.highlight);
+}
+
+/**
+ * How opaque an element's membrane is drawn in each layer (indexed as `Scene.layers`), given
+ * whether it is `active` and how far it is highlighted, `lit` (eased). Nodes, lines and arrows look
+ * the same in every layer, so they simply switch between the background and the highlight with
+ * `active`.
+ *
+ * Which layer is in front changes at once with the hover: an active element is drawn opaque in the
+ * highlight, over everything else, and an inactive one is behind every active one. What fades is
+ * how its membrane looks: in the background it melts into its neighbours and has a halo, and in the
+ * other layers it does neither. So the membrane is also drawn in the background, at 1 - `lit`
+ * (shrinking as it fades; see FIELD_FS). There, it shows those differences fading out from under
+ * an active element's copy, or fades in over an inactive element's copy, which stays opaque behind
+ * the whole background until it is gone.
+ */
+export function layerOpacities(active: boolean, lit: number): [number, number, number] {
+  const back = 1 - clamp(lit, 0, 1);
+  return active ? [0, back, 1] : [back < 1 - HIDDEN ? 1 : 0, back, 0];
 }
 
 /** Node `n`'s radius on screen, in pixels. */
@@ -459,15 +513,28 @@ export interface SceneInput {
 export function buildScene(input: SceneInput, scene: Scene = createScene()): Scene {
   const { nodes, links, hoveredId, options: opts, palette } = input;
   const hover = clamp(input.hoverAmount ?? (hoveredId !== null ? 1 : 0), 0, 1);
-  // Anything highlighted at all, or about to be, is drawn in the highlight layer.
+  // Nodes, lines and arrows: in front from the moment they are highlighted.
   const layerOf = (item: RenderNode | RenderLink) =>
-    scene.layers[item.active || highlightOf(item) > HIDDEN ? HIGHLIGHT : BACKGROUND];
+    scene.layers[item.active ? HIGHLIGHT : BACKGROUND];
+  // Calls `draw` with each layer `item`'s membrane is drawn in and how opaque it is there: one
+  // layer at rest, two while it fades between them.
+  const eachMembraneLayer = (
+    item: RenderNode | RenderLink,
+    draw: (layer: SceneLayer, opacity: number) => void,
+  ) => {
+    const opacities = layerOpacities(item.active, highlightOf(item));
+    for (let index = 0; index < LAYER_COUNT; index++) {
+      const opacity = opacities[index]!;
+      if (opacity > HIDDEN) draw(scene.layers[index]!, opacity);
+    }
+  };
 
   scene.labelColor = palette.dark;
   const clip = input.labelClip;
   scene.labelClip = clip && clip.radius > 0 ? [clip.x, clip.y, clip.radius] : [0, 0, 0];
   for (const layer of scene.layers) {
     layer.field.reset();
+    layer.cells.reset();
     layer.lines.reset();
     layer.arrows.reset();
     layer.nodes.reset();
@@ -487,75 +554,110 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   const putArrowColor = (d: Float32Array, o: number, link: RenderLink) =>
     mixRgbInto(d, o, restArrowColor, palette.gray, highlightOf(link));
 
+  // Links as plain lines, each in front as soon as it is highlighted.
+  const pushLines = () => {
+    scene.lineHalfWidth = opts.linkThickness / 2;
+    if (!(opts.linkThickness > 0)) return;
+    for (const link of links) {
+      if (!link.drawLine) continue;
+      const v = Math.min(link.source.screen.visibility, link.target.screen.visibility);
+      if (v <= HIDDEN) continue;
+      const lines = layerOf(link).lines;
+      const o = lines.alloc();
+      const d = lines.data;
+      d[o] = link.source.screen.x;
+      d[o + 1] = link.source.screen.y;
+      d[o + 2] = link.target.screen.x;
+      d[o + 3] = link.target.screen.y;
+      putLinkColor(d, o + 4, link);
+      d[o + 7] = v;
+    }
+  };
+
   if (opts.organic) {
-    // Each layer's nodes and links merge into its own membrane.
+    const style: OrganicStyle = opts.organicStyle === "cells" ? "cells" : "goo";
     scene.membrane = {
+      style,
       blend: BASE_BLEND_PX * opts.organicBlend,
       edgeWidth: Math.max(opts.linkThickness, 0.5) / 2,
     };
-    // The highlight has no halo, so its edges stay crisp against the background.
+    // Only the background has a halo, so the highlight's edges stay crisp against it.
+    scene.layers[RECEDING].glow = 0;
     scene.layers[BACKGROUND].glow = opts.organicGlow;
     scene.layers[HIGHLIGHT].glow = 0;
-    scene.lineHalfWidth = 0;
+  } else {
+    scene.membrane = null;
+  }
 
+  if (scene.membrane) {
+    // Each layer's nodes and links merge into its own membrane. With cells, a node's blob is its
+    // cell, bigger than the node and lighter, so the node stands out inside it: the colour of a
+    // link, a little darker when highlighted, tinted like the node.
+    const cells = scene.membrane.style === "cells";
+    const grow = cells ? Math.max(0, opts.cellSize ?? DEFAULT_CELL_PX) : 0;
+    const litCell = mixRgb(palette.lightgray, palette.gray, 0.3);
+    scene.lineHalfWidth = 0;
     for (const n of nodes) {
       const v = n.screen.visibility;
       if (v <= HIDDEN) continue;
-      const field = layerOf(n).field;
-      const o = field.alloc();
-      const d = field.data;
-      const r = radiusOf(n);
-      d[o] = 0;
-      d[o + 1] = n.screen.x;
-      d[o + 2] = n.screen.y;
-      d[o + 3] = n.screen.x;
-      d[o + 4] = n.screen.y;
-      d[o + 5] = r;
-      d[o + 6] = r;
-      mixRgbInto(d, o + 7, n.stroke, palette.light, nodeDim(n));
-      d[o + 10] = v;
-      d[o + 11] = v;
+      const dim = nodeDim(n);
+      const r = radiusOf(n) + grow;
+      eachMembraneLayer(n, (layer, opacity) => {
+        const o = layer.field.alloc();
+        const d = layer.field.data;
+        d[o] = 0;
+        d[o + 1] = n.screen.x;
+        d[o + 2] = n.screen.y;
+        d[o + 3] = n.screen.x;
+        d[o + 4] = n.screen.y;
+        d[o + 5] = r;
+        d[o + 6] = r;
+        d[o + 10] = v;
+        d[o + 11] = v;
+        d[o + 12] = opacity;
+        if (!cells) {
+          mixRgbInto(d, o + 7, n.stroke, palette.light, dim);
+          return;
+        }
+        mixRgbInto(d, o + 7, restLinkColor, litCell, highlightOf(n));
+        for (let k = 0; k < 3; k++) {
+          const own = n.stroke[k]! + (palette.light[k]! - n.stroke[k]!) * dim;
+          d[o + 7 + k] = d[o + 7 + k]! + (own - d[o + 7 + k]!) * CELL_TINT;
+        }
+        const c = layer.cells.alloc();
+        const e = layer.cells.data;
+        e[c] = n.screen.x;
+        e[c + 1] = n.screen.y;
+        // A cell shrinks away with its node, as its blob does.
+        e[c + 2] = r * v;
+        e[c + 3] = 0;
+      });
     }
     for (const link of links) {
       if (!link.drawLine) continue;
       const s = link.source;
       const t = link.target;
       if (s.screen.visibility <= HIDDEN && t.screen.visibility <= HIDDEN) continue;
-      const field = layerOf(link).field;
-      const o = field.alloc();
-      const d = field.data;
-      d[o] = 1;
-      d[o + 1] = s.screen.x;
-      d[o + 2] = s.screen.y;
-      d[o + 3] = t.screen.x;
-      d[o + 4] = t.screen.y;
-      // Where a link flares into its nodes.
-      d[o + 5] = radiusOf(s) * 0.55;
-      d[o + 6] = radiusOf(t) * 0.55;
-      putLinkColor(d, o + 7, link);
-      // A link fades out along its length towards a node that is shrinking away.
-      d[o + 10] = s.screen.visibility;
-      d[o + 11] = t.screen.visibility;
+      eachMembraneLayer(link, ({ field }, opacity) => {
+        const o = field.alloc();
+        const d = field.data;
+        d[o] = 1;
+        d[o + 1] = s.screen.x;
+        d[o + 2] = s.screen.y;
+        d[o + 3] = t.screen.x;
+        d[o + 4] = t.screen.y;
+        // Where a link flares into its nodes.
+        d[o + 5] = radiusOf(s) * 0.55;
+        d[o + 6] = radiusOf(t) * 0.55;
+        putLinkColor(d, o + 7, link);
+        // A link fades out along its length towards a node that is shrinking away.
+        d[o + 10] = s.screen.visibility;
+        d[o + 11] = t.screen.visibility;
+        d[o + 12] = opacity;
+      });
     }
   } else {
-    scene.membrane = null;
-    scene.lineHalfWidth = opts.linkThickness / 2;
-    if (opts.linkThickness > 0) {
-      for (const link of links) {
-        if (!link.drawLine) continue;
-        const v = Math.min(link.source.screen.visibility, link.target.screen.visibility);
-        if (v <= HIDDEN) continue;
-        const lines = layerOf(link).lines;
-        const o = lines.alloc();
-        const d = lines.data;
-        d[o] = link.source.screen.x;
-        d[o + 1] = link.source.screen.y;
-        d[o + 2] = link.target.screen.x;
-        d[o + 3] = link.target.screen.y;
-        putLinkColor(d, o + 4, link);
-        d[o + 7] = v;
-      }
-    }
+    pushLines();
   }
 
   if (opts.arrows) {

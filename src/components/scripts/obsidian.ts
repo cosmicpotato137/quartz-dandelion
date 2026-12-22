@@ -17,6 +17,14 @@ export interface GraphDisplayOptions {
    * they join. Needs WebGL2; browsers without it get plain lines.
    */
   organic: boolean;
+  /**
+   * How the membrane is drawn. Either way, nodes and links melt together like goo. `"cells"` also
+   * gives each node a light blob, its cell, and divides the membrane between neighbouring cells
+   * with straight walls, so packed nodes form polygons, like bubbles in goo. `"goo"` is smooth.
+   */
+  organicStyle: "cells" | "goo";
+  /** Cells: pixels each cell reaches past its node, 0 to 60. Bigger cells meet more neighbours. */
+  cellSize: number;
   /** How far apart shapes start melting together, as a multiple of the default. 0.2 to 4. */
   organicBlend: number;
   /** Opacity of the soft halo around the membrane, 0 to 1. The hover highlight has none. */
@@ -122,6 +130,8 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
   nodeSize: 1,
   linkThickness: 1,
   organic: true,
+  organicStyle: "cells",
+  cellSize: 10,
   organicBlend: 1,
   organicGlow: 0.25,
   lens: "auto",

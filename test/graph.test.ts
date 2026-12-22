@@ -63,6 +63,8 @@ describe("mergeGraphConfig", () => {
       nodeSize: 1,
       linkThickness: 1,
       organic: true,
+      organicStyle: "cells",
+      cellSize: 10,
       organicBlend: 1,
       organicGlow: 0.25,
       lens: "auto",

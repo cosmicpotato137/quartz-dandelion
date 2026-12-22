@@ -258,6 +258,11 @@ import {
 
       var sceneOptions = {
         organic: displayBool("organic"),
+        organicStyle:
+          display.organicStyle === "goo" || display.organicStyle === "cells"
+            ? display.organicStyle
+            : defaultDisplayOptions.organicStyle,
+        cellSize: displayNumber("cellSize", 0, 60),
         organicBlend: displayNumber("organicBlend", 0.05, 10),
         organicGlow: displayNumber("organicGlow", 0, 1),
         linkThickness: displayNumber("linkThickness", 0),
@@ -349,7 +354,13 @@ import {
 
       var renderer = null;
       try {
-        renderer = createRenderer(canvas, width, height, dpr, sceneOptions.organic);
+        renderer = createRenderer(
+          canvas,
+          width,
+          height,
+          dpr,
+          sceneOptions.organic ? sceneOptions.organicStyle : null,
+        );
       } catch (err) {
         console.error("[Graph] Could not set up WebGL2:", err);
       }

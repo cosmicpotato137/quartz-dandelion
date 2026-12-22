@@ -107,6 +107,10 @@ interface D3Config {
     linkThickness: number;
     /** Melt nodes and links into one smooth membrane (WebGL2; falls back to lines) */
     organic: boolean;
+    /** "cells": divide the membrane into polygonal cells with straight walls; "goo": smooth */
+    organicStyle: "cells" | "goo";
+    /** Cells: pixels each cell reaches past its node (0 to 60) */
+    cellSize: number;
     /** How far apart shapes start melting together, relative to the default (0.2 to 4) */
     organicBlend: number;
     /** Opacity of the soft halo around the membrane (0 to 1); the hover highlight has none */
@@ -170,8 +174,14 @@ Any option you leave out keeps its default, including individual keys inside `di
 
 By default, nodes and links are drawn as one smooth shape: each node is a disc and each link a capsule that flares
 where it meets its nodes and pinches to the link thickness in the middle. They are combined in a 2D signed distance
-field with an exponential smooth-minimum, so links melt into their nodes like a membrane. Each link is one solid colour,
-so a link stands apart from the nodes it joins.
+field with an exponential smooth-minimum, so links melt into their nodes like goo. Each link is one solid colour, so a
+link stands apart from the nodes it joins.
+
+With the default `organicStyle: cells`, each node's blob is also a light cell, `cellSize` pixels bigger than the node,
+and the goo is divided between neighbouring cells by straight walls, like bubbles packed into it. Where nodes are
+packed close, the walls divide the goo into polygons, mostly five- and six-sided; where they are spread out, a node
+keeps a round blob, and a wall crosses a short link where its two cells meet. Walls fade out a couple of dozen pixels
+from their cells, so long links stay smooth. `organicStyle: goo` draws the smooth goo without cells.
 
 While a node is hovered, its links and neighbours are drawn as a separate membrane on top of the rest of the graph, so
 nothing in the background melts into the highlight or is drawn over it, and the highlight has no halo, so its edges stay
@@ -179,23 +189,36 @@ crisp. Nodes and links that aren't highlighted are faded towards the background 
 
 Every node also grows with its number of links, starting from the first one, up to a cap.
 
+| Option                 | Default   | Description                                                                                               |
+| ---------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
+| `display.organic`      | `true`    | Draw the membrane. `false` draws plain lines.                                                             |
+| `display.organicStyle` | `"cells"` | `"cells"`: goo divided into polygonal cells by straight walls. `"goo"`: smooth goo.                       |
+| `display.cellSize`     | `10`      | Cells: pixels each cell reaches past its node, 0 to 60. Bigger cells meet more neighbours, so more walls. |
+| `display.organicBlend` | `1`       | How far apart shapes start melting together, as a multiple of the default, 0.2 to 4.                      |
+| `display.organicGlow`  | `0.25`    | Opacity of the soft halo around the membrane, 0 to 1. The hover highlight has none.                       |
+
 ```yaml title="quartz.config.yaml"
 plugins:
   - source: github:quartz-community/graph
     options:
       globalGraph:
         display:
-          organicBlend: 2 # gooier
+          cellSize: 16 # bigger cells, more walls
           organicGlow: 0 # no halo
       localGraph:
         display:
-          organic: false # plain lines
+          organicStyle: goo # smooth, no cells
 ```
 
 Browsers that can't render to half-float textures fall back to plain lines.
 
-Smoothing, glow, link width and arrows are fixed sizes in pixels, so they look the same wherever the lens makes nodes
-bigger or smaller. On a dense graph that can make the membrane spongy; lower `organicBlend` to tighten it.
+Cells cost two cheap passes per frame on top of the goo: every node draws a small quad twice, with its distance to the
+pixel as depth, so the depth test finds each pixel's nearest cell and then its next nearest. The membrane's final pass
+draws the wall where those two are equally near.
+
+Smoothing, cell size, glow, link width and arrows are fixed sizes in pixels, so they look the same wherever the lens
+makes nodes bigger or smaller. Under the lens, nodes squeezed together near the rim pack into cells. On a dense graph
+the membrane can become spongy; lower `organicBlend` to tighten it.
 
 ## Lens
 
@@ -293,6 +316,7 @@ These existing settings also change how the lens looks:
   mouse is over the graph (or a finger or button is down on it): they fade in as it enters and out as it leaves, over
   `lensTransition` milliseconds. Touch-only screens, which have no mouse to hover, always show them.
 - `organicBlend` sets the membrane's smoothing, a fixed number of pixels; lower it if a squeezed rim looks spongy.
+- `cellSize` is fixed in pixels too, so nodes squeezed together near the rim pack into cells.
 
 ```yaml title="quartz.config.yaml"
 plugins:
