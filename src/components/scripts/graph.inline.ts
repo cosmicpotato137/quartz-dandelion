@@ -29,6 +29,7 @@ import {
   SHAPE_DIAMOND,
   SHAPE_DISC,
   applyHover,
+  approach,
   buildScene,
   createScene,
   hitTest,
@@ -37,6 +38,7 @@ import {
   layoutNodeScale,
   projectNodes,
   pullWeights,
+  stepHighlight,
 } from "./scene";
 
 // The graph runs in two stages each frame. Compute: the graph model (layout.ts), a d3-force physics
@@ -384,6 +386,9 @@ import {
       // by `hoverShift` of the distance it moves across the graph.
       var hoverLinkSlack = displayNumber("hoverLinkSlack", 0);
       var hoverShift = displayNumber("hoverShift", 0, 4);
+      // Milliseconds the hover highlight (and the dimming and labels that go with it) takes to fade
+      // in or out; 0 switches at once.
+      var hoverFade = displayNumber("hoverFade", 0);
       // While a node is hovered, the rest of the graph moves for `restHold` ms and the hovered
       // node's neighbourhood for `focusHold` ms, then each eases to a stop over `settleFade` ms.
       var restHold = Math.max(0, forceNumber("hoverRestHold"));
@@ -443,6 +448,7 @@ import {
           strokeFactor: hollow ? 0.25 : 0,
           label: atlas.rects[i],
           active: false,
+          highlight: 0,
         };
         renderNodes.push(renderNode);
         renderById.set(node.id, renderNode);
@@ -460,6 +466,7 @@ import {
           target: renderById.get(link.target.id),
           drawLine: !(hasReverse && link.source.id.localeCompare(link.target.id) < 0),
           active: false,
+          highlight: 0,
         };
       });
 
@@ -674,6 +681,11 @@ import {
       // The world point the hovered group is pulled towards: where the hovered node was when the
       // hover began, moved along with the group as the mouse shifts it.
       var focusPoint = null;
+      // How far the graph is drawn as hovered (dimmed, other labels hidden), 0 to 1, fading
+      // towards 1 while a node is hovered over `hoverFade` ms; see also each node's `highlight`.
+      var hoverShown = 0;
+      // Whether the hover highlight was still fading when the last frame was drawn.
+      var highlightFading = false;
       // When the current hover or drag began (performance.now() time): the physics settles from it.
       var settleStart = 0;
       renderer.onRestored = function () {
@@ -953,6 +965,7 @@ import {
         bounds: { width: width, height: height, padding: 4 },
         labelClip: labelClip,
         labelOpacity: 0,
+        hoverAmount: 0,
       };
 
       // Focus lens: keeps the hovered neighbourhood where the lens draws it at least its plain
@@ -1065,14 +1078,21 @@ import {
           pullStale = true;
         }
 
-        if (dirty) {
+        if (dirty || highlightFading) {
           dirty = false;
           projectNodes(renderNodes, fit, lens, lensEffect);
           // Nodes and the lens move under a resting mouse too, so check what it is over now.
           if (hoveredNodeId !== null && mousePoint && !pointer) {
             updateHoverInfo(hoverIdAt(mousePoint));
           }
+          // Fade the highlight towards whatever is hovered now.
+          var fadeStep = hoverFade > 0 ? dt / hoverFade : 1;
+          var shownTarget = hoveredNodeId !== null ? 1 : 0;
+          hoverShown = approach(hoverShown, shownTarget, fadeStep);
+          highlightFading =
+            stepHighlight(renderNodes, renderLinks, fadeStep) || hoverShown !== shownTarget;
           sceneInput.hoveredId = hoveredNodeId;
+          sceneInput.hoverAmount = smoothstep(0, 1, hoverShown);
           labelClip.x = lens.cx;
           labelClip.y = lens.cy;
           sceneInput.labelOpacity = smoothstep(0, 1, labelsShown);

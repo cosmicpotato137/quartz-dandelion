@@ -78,6 +78,7 @@ describe("mergeGraphConfig", () => {
       lensTransition: 400,
       hoverLinkSlack: 14,
       hoverShift: 1,
+      hoverFade: 250,
     },
     forces: {
       centreForce: 0.52,

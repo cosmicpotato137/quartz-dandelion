@@ -42,6 +42,7 @@ import {
   SHAPE_DISC,
   applyHover,
   activeLinkDistance,
+  approach,
   buildScene,
   distanceToSegment,
   hitTest,
@@ -50,6 +51,7 @@ import {
   layoutNodeScale,
   projectNodes,
   pullWeights,
+  stepHighlight,
   type RenderLink,
   type RenderNode,
   type SceneInput,
@@ -462,6 +464,116 @@ describe("buildScene", () => {
     buildScene(input, scene);
     expect(bg(scene).field).toBe(field);
     expect(field.count).toBe(5);
+  });
+});
+
+describe("hover fade", () => {
+  const bgOf = (scene: ReturnType<typeof buildScene>) => scene.layers[BACKGROUND];
+  const hlOf = (scene: ReturnType<typeof buildScene>) => scene.layers[HIGHLIGHT];
+  const labelAlphas = (scene: ReturnType<typeof buildScene>) =>
+    Array.from(scene.labels.view()).filter((_v, i) => i % LABEL_STRIDE === 8);
+  const rgbAt = (data: Float32Array, o: number) => Array.from(data.subarray(o, o + 3));
+
+  it("approaches a target by a bounded step, landing on it", () => {
+    expect(approach(0, 1, 0.25)).toBe(0.25);
+    expect(approach(0.9, 1, 0.25)).toBe(1);
+    expect(approach(0.5, 0, 0.25)).toBe(0.25);
+    expect(approach(0.2, 0, 1)).toBe(0);
+    expect(approach(0.2, 1, Infinity)).toBe(1);
+  });
+
+  it("steps each node and link towards whether it is active", () => {
+    const input = setup();
+    applyHover(input.nodes, input.links, "a");
+    expect(stepHighlight(input.nodes, input.links, 0.5)).toBe(true);
+    // a, its neighbour b and the links between them are half way in; c and b -> c stay out.
+    expect(input.nodes.map((n) => n.highlight)).toEqual([0.5, 0.5, 0]);
+    expect(input.links.map((l) => l.highlight)).toEqual([0.5, 0.5, 0]);
+    expect(stepHighlight(input.nodes, input.links, 0.5)).toBe(false);
+    expect(input.nodes.map((n) => n.highlight)).toEqual([1, 1, 0]);
+    // Moving the hover to c fades a out while c and b -> c fade in; b stays lit throughout.
+    applyHover(input.nodes, input.links, "c");
+    expect(stepHighlight(input.nodes, input.links, 0.5)).toBe(true);
+    expect(input.nodes.map((n) => n.highlight)).toEqual([0.5, 1, 0.5]);
+    expect(input.links.map((l) => l.highlight)).toEqual([0.5, 0.5, 0.5]);
+  });
+
+  it("draws a hover that has just begun the same as no hover", () => {
+    const input = setup({ arrows: true });
+    const before = buildScene(input);
+    const plain = {
+      field: Array.from(bgOf(before).field.view()),
+      nodes: Array.from(bgOf(before).nodes.view()),
+      labels: labelAlphas(before),
+    };
+    applyHover(input.nodes, input.links, "a");
+    for (const n of input.nodes) n.highlight = 0;
+    for (const l of input.links) l.highlight = 0;
+    input.hoveredId = "a";
+    input.hoverAmount = 0;
+    const scene = buildScene(input);
+    // The highlighted elements already sit in their own layer, but nothing has changed colour.
+    const fields = [...bgOf(scene).field.view(), ...hlOf(scene).field.view()];
+    expect(fields.length).toBe(plain.field.length);
+    expect(labelAlphas(scene).sort()).toEqual(plain.labels.sort());
+    const nodeColours = (s: ReturnType<typeof buildScene>) =>
+      [bgOf(s).nodes, hlOf(s).nodes]
+        .flatMap((buf) =>
+          Array.from({ length: buf.count }, (_v, i) => rgbAt(buf.data, i * NODE_STRIDE + 4)),
+        )
+        .map((c) => c.join());
+    expect(nodeColours(scene).sort()).toEqual(nodeColours(before).sort());
+  });
+
+  it("dims, colours and labels part of the way mid-fade", () => {
+    const input = setup();
+    applyHover(input.nodes, input.links, "a");
+    input.hoveredId = "a";
+    // Half way in: the eased weight of 0.5 is 0.5.
+    stepHighlight(input.nodes, input.links, 0.5);
+    input.hoverAmount = 0.5;
+    const scene = buildScene(input);
+    // c is dimmed half as far as a full hover dims it.
+    const c = bgOf(scene).nodes;
+    expect(c.count).toBe(1);
+    expect(rgbAt(c.data, 4)).toEqual(mixRgb(red, palette.light, DIM_FADE * 0.5).map(Math.fround));
+    // The hovered a, drawn last, is still faded the rest of the way: a quarter of a full dim.
+    const lit = hlOf(scene).nodes;
+    expect(rgbAt(lit.data, NODE_STRIDE + 4).map((v) => +v.toFixed(5))).toEqual(
+      mixRgb(red, palette.light, DIM_FADE * 0.25).map((v) => +Math.fround(v).toFixed(5)),
+    );
+    // a -> b, half highlighted, is half way between the half-dimmed rest colour and grey.
+    const restLink = mixRgb(palette.lightgray, palette.light, DIM_FADE * 0.5);
+    const link = rgbAt(hlOf(scene).field.data, 2 * FIELD_STRIDE + 7);
+    mixRgb(restLink, palette.gray, 0.5).forEach((v, i) => expect(link[i]).toBeCloseTo(v, 5));
+    // Plain, every label has alpha 1, half hidden by the half-faded hover. c's stops there; b's
+    // and the hovered a's (last) are half way from that to fully opaque.
+    const alphas = labelAlphas(scene);
+    expect(alphas.length).toBe(3);
+    expect(alphas[0]).toBeCloseTo(0.75); // b
+    expect(alphas[1]).toBeCloseTo(0.5); // c
+    expect(alphas[2]).toBeCloseTo(0.75); // a
+  });
+
+  it("keeps a neighbourhood that is fading out in the highlight layer until it is gone", () => {
+    const input = setup({ organic: false });
+    applyHover(input.nodes, input.links, "c");
+    stepHighlight(input.nodes, input.links, 1);
+    // The hover leaves: b -> c is still half lit, so it stays over the background.
+    applyHover(input.nodes, input.links, null);
+    input.hoveredId = null;
+    stepHighlight(input.nodes, input.links, 0.5);
+    input.hoverAmount = 0.5;
+    let scene = buildScene(input);
+    expect(hlOf(scene).lines.count).toBe(1);
+    expect(hlOf(scene).nodes.count).toBe(2);
+    expect(stepHighlight(input.nodes, input.links, 0.5)).toBe(false);
+    input.hoverAmount = 0;
+    scene = buildScene(input, scene);
+    expect(hlOf(scene).lines.count + hlOf(scene).nodes.count).toBe(0);
+    expect(Array.from(bgOf(scene).lines.data.subarray(4, 7))).toEqual(
+      palette.lightgray.map(Math.fround),
+    );
   });
 });
 

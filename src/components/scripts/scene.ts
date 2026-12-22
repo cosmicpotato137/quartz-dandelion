@@ -111,6 +111,11 @@ export interface RenderNode {
   label: LabelRect | null;
   /** True for the hovered node and its neighbours. */
   active: boolean;
+  /**
+   * How far the node is drawn highlighted, 0 to 1, trailing `active` as `stepHighlight` fades it
+   * in and out. Left out, it follows `active` at once.
+   */
+  highlight?: number;
 }
 
 export interface RenderLink {
@@ -119,6 +124,8 @@ export interface RenderLink {
   /** False for the second link of a pair that point at each other; it only gets an arrow. */
   drawLine: boolean;
   active: boolean;
+  /** As for `RenderNode`. */
+  highlight?: number;
 }
 
 export interface SceneOptions {
@@ -295,6 +302,34 @@ export function applyHover(
   return neighbours;
 }
 
+/**
+ * Moves each node's and link's `highlight` towards 1 if it is active and 0 if not, by at most
+ * `step` (1 or more jumps straight there). Returns true while any is still on its way.
+ */
+export function stepHighlight(nodes: RenderNode[], links: RenderLink[], step: number): boolean {
+  let moving = false;
+  const move = (item: RenderNode | RenderLink) => {
+    const target = item.active ? 1 : 0;
+    const next = approach(item.highlight ?? 0, target, step);
+    item.highlight = next;
+    if (next !== target) moving = true;
+  };
+  for (const node of nodes) move(node);
+  for (const link of links) move(link);
+  return moving;
+}
+
+/** `value` moved towards `target` by at most `step`; any step of 1 or more (or NaN) lands on it. */
+export function approach(value: number, target: number, step: number): number {
+  if (!(step < 1)) return target;
+  return value < target ? Math.min(target, value + step) : Math.max(target, value - step);
+}
+
+/** How strongly `item` is drawn highlighted, eased: 0 not at all, 1 fully. */
+function highlightOf(item: RenderNode | RenderLink): number {
+  return item.highlight === undefined ? (item.active ? 1 : 0) : smoothstep(0, 1, item.highlight);
+}
+
 /** Whether screen point (sx, sy) is on visible node `n`, give or take a few pixels of slack. */
 function isOver(n: RenderNode, sx: number, sy: number): boolean {
   if (n.screen.visibility < 0.5) return false;
@@ -407,6 +442,13 @@ export interface SceneInput {
   labelClip?: { x: number; y: number; radius: number } | null;
   /** Multiplies the opacity of every label, the hovered ones too: 0 draws none. Defaults to 1. */
   labelOpacity?: number;
+  /**
+   * How far the graph is drawn as hovered, 0 to 1: how much the rest of it is dimmed and its
+   * labels hidden. Fading it in and out softens a hover starting and ending, while each element's
+   * own `highlight` fades it into and out of the hovered neighbourhood. Defaults to 1 while
+   * `hoveredId` is set, 0 otherwise.
+   */
+  hoverAmount?: number;
 }
 
 function put3(d: Float32Array, o: number, c: RGB) {
@@ -417,9 +459,11 @@ function put3(d: Float32Array, o: number, c: RGB) {
 
 export function buildScene(input: SceneInput, scene: Scene = createScene()): Scene {
   const { nodes, links, hoveredId, options: opts, palette } = input;
-  const hovering = hoveredId !== null;
+  const hover = clamp(input.hoverAmount ?? (hoveredId !== null ? 1 : 0), 0, 1);
   const radiusOf = (n: RenderNode) => n.sim.radius * n.screen.scale;
-  const layerOf = (active: boolean) => scene.layers[active ? HIGHLIGHT : BACKGROUND];
+  // Anything highlighted at all, or about to be, is drawn in the highlight layer.
+  const layerOf = (item: RenderNode | RenderLink) =>
+    scene.layers[item.active || highlightOf(item) > HIDDEN ? HIGHLIGHT : BACKGROUND];
 
   scene.labelColor = palette.dark;
   const clip = input.labelClip;
@@ -432,19 +476,20 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   }
   scene.labels.reset();
 
-  // Dimmed nodes and links are faded towards the background colour but stay opaque.
-  const dim = (c: RGB) => mixRgb(c, palette.light, DIM_FADE);
-  const nodeDimmed = (n: RenderNode) => hovering && opts.focusOnHover && !n.active;
+  // Dimmed nodes and links are faded towards the background colour but stay opaque. Everything is
+  // dimmed as far as the hover has faded in, less as far as it is itself highlighted.
+  const restDim = DIM_FADE * hover;
+  const nodeDim = (n: RenderNode) => (opts.focusOnHover ? restDim * (1 - highlightOf(n)) : 0);
   // Every link is one solid colour: grey when highlighted, light grey otherwise, and fainter still
   // behind a hover.
-  const restLinkColor = hovering ? dim(palette.lightgray) : palette.lightgray;
-  const restArrowColor = hovering ? dim(palette.gray) : palette.gray;
-  const linkColor = (link: RenderLink) => (link.active ? palette.gray : restLinkColor);
-  const arrowColor = (link: RenderLink) => (link.active ? palette.gray : restArrowColor);
+  const restLinkColor = mixRgb(palette.lightgray, palette.light, restDim);
+  const restArrowColor = mixRgb(palette.gray, palette.light, restDim);
+  const linkColor = (link: RenderLink) => mixRgb(restLinkColor, palette.gray, highlightOf(link));
+  const arrowColor = (link: RenderLink) => mixRgb(restArrowColor, palette.gray, highlightOf(link));
 
   if (opts.organic) {
     // Each layer's nodes and links merge into its own membrane.
-    const shade = (n: RenderNode) => (nodeDimmed(n) ? dim(n.stroke) : n.stroke);
+    const shade = (n: RenderNode) => mixRgb(n.stroke, palette.light, nodeDim(n));
     scene.membrane = {
       blend: BASE_BLEND_PX * opts.organicBlend,
       edgeWidth: Math.max(opts.linkThickness, 0.5) / 2,
@@ -457,7 +502,7 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
     for (const n of nodes) {
       const v = n.screen.visibility;
       if (v <= HIDDEN) continue;
-      const field = layerOf(n.active).field;
+      const field = layerOf(n).field;
       const o = field.alloc();
       const d = field.data;
       const r = radiusOf(n);
@@ -477,7 +522,7 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       const s = link.source;
       const t = link.target;
       if (s.screen.visibility <= HIDDEN && t.screen.visibility <= HIDDEN) continue;
-      const field = layerOf(link.active).field;
+      const field = layerOf(link).field;
       const o = field.alloc();
       const d = field.data;
       d[o] = 1;
@@ -501,7 +546,7 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
         if (!link.drawLine) continue;
         const v = Math.min(link.source.screen.visibility, link.target.screen.visibility);
         if (v <= HIDDEN) continue;
-        const lines = layerOf(link.active).lines;
+        const lines = layerOf(link).lines;
         const o = lines.alloc();
         const d = lines.data;
         d[o] = link.source.screen.x;
@@ -529,7 +574,7 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       // Obsidian's arrowhead, with its tip on the target's edge.
       const ux = dx / dist;
       const uy = dy / dist;
-      const arrows = layerOf(link.active).arrows;
+      const arrows = layerOf(link).arrows;
       const o = arrows.alloc();
       const d = arrows.data;
       d[o] = t.x - ux * tipOffset;
@@ -546,9 +591,9 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   let hovered: RenderNode | null = null;
   for (const n of nodes) {
     if (n.sim.id === hoveredId) hovered = n;
-    else pushNode(layerOf(n.active).nodes, n, nodeDimmed(n) ? dim : null);
+    else pushNode(layerOf(n).nodes, n, nodeDim(n), palette.light);
   }
-  if (hovered) pushNode(layerOf(hovered.active).nodes, hovered, null);
+  if (hovered) pushNode(layerOf(hovered).nodes, hovered, nodeDim(hovered), palette.light);
 
   const labelOpacity = clamp(input.labelOpacity ?? 1, 0, 1);
   if (labelOpacity <= HIDDEN) return scene;
@@ -559,28 +604,16 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       hoveredNode = n;
       continue;
     }
-    if (hovering) {
-      // A hovered node's neighbourhood is labelled at a readable size, whatever the lens is doing,
-      // but only within the label radius.
-      if (n.active) pushReadableLabel(scene, n, labelOpacity, input.bounds);
-      continue;
-    }
-    // Labels fade in as the lens makes their node bigger, and out away from the lens centre.
-    const alpha =
-      textAlpha(n.screen.scale, opts.textFadeThreshold) *
-      n.screen.visibility *
-      n.screen.labelRange *
-      labelOpacity;
-    if (alpha > HIDDEN) pushLabel(scene, n, labelScale(n.screen.scale), alpha, input.bounds);
+    pushNodeLabel(scene, n, opts, hover, labelOpacity, input.bounds);
   }
-  // The hovered label goes last, on top, and is readable wherever the label radius allows.
-  if (hoveredNode) pushReadableLabel(scene, hoveredNode, labelOpacity, input.bounds);
+  // The hovered label goes last, on top.
+  if (hoveredNode) pushNodeLabel(scene, hoveredNode, opts, hover, labelOpacity, input.bounds);
 
   return scene;
 }
 
-/** Adds node `n`, with its colours faded by `dim` if given; vanished nodes are left out. */
-function pushNode(buf: InstanceBuffer, n: RenderNode, dim: ((c: RGB) => RGB) | null) {
+/** Adds node `n`, its colours faded `dim` of the way to `bg`; vanished nodes are left out. */
+function pushNode(buf: InstanceBuffer, n: RenderNode, dim: number, bg: RGB) {
   const v = n.screen.visibility;
   if (v <= HIDDEN) return;
   const r = n.sim.radius * n.screen.scale;
@@ -590,22 +623,37 @@ function pushNode(buf: InstanceBuffer, n: RenderNode, dim: ((c: RGB) => RGB) | n
   d[o + 1] = n.screen.y;
   d[o + 2] = r;
   d[o + 3] = n.shape;
-  put3(d, o + 4, dim ? dim(n.fill) : n.fill);
-  put3(d, o + 7, dim ? dim(n.stroke) : n.stroke);
+  put3(d, o + 4, dim > 0 ? mixRgb(n.fill, bg, dim) : n.fill);
+  put3(d, o + 7, dim > 0 ? mixRgb(n.stroke, bg, dim) : n.stroke);
   d[o + 10] = r * n.strokeFactor;
   d[o + 11] = v;
 }
 
-/** A label at least its plain size, faded only by the label radius (and `opacity`). */
-function pushReadableLabel(
+/**
+ * Node `n`'s label, crossfaded by how far it is highlighted between its plain look and its look
+ * in a hovered neighbourhood. Plain, it fades in as the lens makes its node bigger and out away
+ * from the lens centre, and out altogether as far as the graph is hovered (`hover`). Highlighted,
+ * it is at least its plain size and faded only by the label radius, whatever the lens is doing.
+ * Either way it is faded by `opacity`.
+ */
+function pushNodeLabel(
   scene: Scene,
   n: RenderNode,
+  opts: SceneOptions,
+  hover: number,
   opacity: number,
   bounds: SceneInput["bounds"],
 ) {
-  const alpha = n.screen.labelRange * opacity;
+  const lit = highlightOf(n);
+  const plainScale = labelScale(n.screen.scale);
+  const plainAlpha =
+    lit < 1 && hover < 1
+      ? textAlpha(n.screen.scale, opts.textFadeThreshold) * n.screen.visibility * (1 - hover)
+      : 0;
+  const alpha = n.screen.labelRange * opacity * (plainAlpha + (1 - plainAlpha) * lit);
   if (alpha <= HIDDEN) return;
-  pushLabel(scene, n, Math.max(labelScale(n.screen.scale), 1), alpha, bounds);
+  const scale = lit > 0 ? plainScale + (Math.max(plainScale, 1) - plainScale) * lit : plainScale;
+  pushLabel(scene, n, scale, alpha, bounds);
 }
 
 function pushLabel(
