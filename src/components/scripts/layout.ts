@@ -427,7 +427,9 @@ export function boundsForce(strength = 0.25): BoundsForce {
  *
  * `simulation.isolate(focusIds)` splits the physics while a node is hovered: repulsion, collision
  * and link springs then act only within the hovered neighbourhood and only within the rest, never
- * between the two. An empty set joins everything back together.
+ * between the two. An empty set joins everything back together. `simulation.isolate(focusIds,
+ * false)`, for dragging, marks the neighbourhood for the forces below but leaves every force
+ * acting across the whole graph, so links to the rest stay springs and pull it along.
  *
  * `simulation.focusCentre(point)` moves the centre the hovered neighbourhood is pulled towards
  * (in world coordinates); the rest is still pulled towards the origin. The hovered node itself is
@@ -471,17 +473,18 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     .force("bounds", bounds);
 
   /** Takes ownership of `focusIds`: the caller must not change the set afterwards. */
-  simulation.isolate = (focusIds: Set<string>) => {
+  simulation.isolate = (focusIds: Set<string>, apart = true) => {
     focus = focusIds;
     // Until the first focusCentre call, the hovered group stays pulled towards the origin.
     centre.setFocus(focus, null);
     // A new split starts with both groups moving freely.
     settle.setFactors(focus, 1, 1);
     bounds.setBounds(focus, box);
-    const groups = focusGroups(model.nodes, focusIds);
+    const split = apart ? focusIds : new Set<string>();
+    const groups = focusGroups(model.nodes, split);
     charge.setGroups(groups);
     collide.setGroups(groups);
-    strengths = groupedLinkStrengths(model.links, focusIds, forces.linkStrength);
+    strengths = groupedLinkStrengths(model.links, split, forces.linkStrength);
     // d3 caches link strengths when they're set, so hand it the new ones.
     linkSpring.strength((_link: GraphLink, i: number) => strengths[i]);
   };

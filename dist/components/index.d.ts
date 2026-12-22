@@ -16,7 +16,7 @@ interface GraphDisplayOptions {
     organic: boolean;
     /** How far apart shapes start melting together, as a multiple of the default. 0.2 to 4. */
     organicBlend: number;
-    /** Opacity of the soft halo around the membrane, 0 to 1. */
+    /** Opacity of the soft halo around the membrane, 0 to 1. The hover highlight has none. */
     organicGlow: number;
     /**
      * How the graph is fitted into the canvas. `"focus"` magnifies the area under the mouse;
@@ -94,12 +94,12 @@ interface GraphForceOptions {
     linkDistance: number;
     /**
      * While a node is hovered, milliseconds the rest of the graph keeps moving before it eases to a
-     * stop over `hoverSettleFade`.
+     * stop over `hoverSettleFade`. While one is dragged, the whole graph follows `hoverFocusHold`.
      */
     hoverRestHold: number;
     /**
-     * While a node is hovered, milliseconds its neighbourhood keeps moving before it eases to a stop
-     * over `hoverSettleFade`. It stops at once when the pointer sets off down one of its links.
+     * While a node is hovered or dragged, milliseconds its neighbourhood keeps moving before it eases
+     * to a stop over `hoverSettleFade`. A drag restarts the clock each time the node moves.
      */
     hoverFocusHold: number;
     /** Milliseconds over which hover settling eases the motion down to nothing. 0 stops at once. */

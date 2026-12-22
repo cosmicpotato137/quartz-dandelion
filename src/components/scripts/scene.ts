@@ -1,7 +1,8 @@
 // Stage 1c: each frame, turn the lens-projected nodes into flat instance buffers, one per render
-// pass. Everything here is plain data in screen pixels, so the WebGL renderer only uploads and
-// draws. Effect sizes (membrane smoothing, glow, link width, arrows) are fixed in pixels, so they
-// look the same wherever the lens makes nodes bigger or smaller.
+// pass in each of two depth layers (the background, then the hover highlight). Everything here is
+// plain data in screen pixels, so the WebGL renderer only uploads and draws. Effect sizes (membrane
+// smoothing, glow, link width, arrows) are fixed in pixels, so they look the same wherever the lens
+// makes nodes bigger or smaller.
 
 import { mixRgb, type RGB } from "./color";
 import { distanceOutside, labelRange, project, visibility, type Lens } from "./lens";
@@ -42,8 +43,8 @@ export class InstanceBuffer {
 }
 
 // Record layouts, which the renderer's vertex attributes mirror. All positions are CSS pixels.
-/** type, p0 (2), p1 (2), radii (2), colour at p0 (3), colour at p1 (3), link tone (3), visibility at p0 and p1 (2). */
-export const FIELD_STRIDE = 18;
+/** type, p0 (2), p1 (2), radii (2), colour (3), visibility at p0 and p1 (2). */
+export const FIELD_STRIDE = 12;
 /** p0 (2), p1 (2), rgba (4). */
 export const LINE_STRIDE = 8;
 /** tip (2), unit direction (2), size, rgba (4). */
@@ -58,6 +59,12 @@ export const SHAPE_DIAMOND = 1;
 
 /** Anything this faint or fainter is left out of the frame. */
 const HIDDEN = 0.001;
+
+/**
+ * How far dimmed nodes and links are faded towards the background. They are drawn in that solid,
+ * faded colour rather than translucent, so where they overlap nothing shows through.
+ */
+export const DIM_FADE = 0.8;
 
 /** Membrane smoothing distance at organicBlend 1, in CSS pixels. */
 export const BASE_BLEND_PX = 5;
@@ -139,8 +146,26 @@ export interface Fit {
   y: number;
 }
 
+/**
+ * Everything drawn at one depth. The renderer draws a layer whole, membrane (or lines), arrows and
+ * then nodes, before it starts the next.
+ */
+export interface SceneLayer {
+  /** Opacity of the soft halo around this layer's membrane. */
+  glow: number;
+  field: InstanceBuffer;
+  lines: InstanceBuffer;
+  arrows: InstanceBuffer;
+  nodes: InstanceBuffer;
+}
+
+/** Index into `Scene.layers`. */
+export const BACKGROUND = 0;
+export const HIGHLIGHT = 1;
+
 export interface Scene {
-  membrane: { blend: number; edgeWidth: number; glow: number } | null;
+  /** Membrane settings, shared by both layers; null draws links as plain lines. */
+  membrane: { blend: number; edgeWidth: number } | null;
   /** Half the width of plain lines, in CSS pixels. */
   lineHalfWidth: number;
   labelColor: RGB;
@@ -149,11 +174,24 @@ export interface Scene {
    * off, pixel by pixel; a radius of 0 cuts nothing.
    */
   labelClip: [number, number, number];
-  field: InstanceBuffer;
-  lines: InstanceBuffer;
-  arrows: InstanceBuffer;
-  nodes: InstanceBuffer;
+  /**
+   * Back to front: `BACKGROUND` holds everything that isn't highlighted, and `HIGHLIGHT` the hovered
+   * node, its links and its neighbours. Each has its own membrane, so a background link never melts
+   * into a highlighted one, and nothing in the background can be drawn over the highlight.
+   */
+  layers: [SceneLayer, SceneLayer];
+  /** Drawn last, over both layers. */
   labels: InstanceBuffer;
+}
+
+function createLayer(): SceneLayer {
+  return {
+    glow: 0,
+    field: new InstanceBuffer(FIELD_STRIDE),
+    lines: new InstanceBuffer(LINE_STRIDE),
+    arrows: new InstanceBuffer(ARROW_STRIDE),
+    nodes: new InstanceBuffer(NODE_STRIDE),
+  };
 }
 
 export function createScene(): Scene {
@@ -162,10 +200,7 @@ export function createScene(): Scene {
     lineHalfWidth: 0,
     labelColor: [0, 0, 0],
     labelClip: [0, 0, 0],
-    field: new InstanceBuffer(FIELD_STRIDE),
-    lines: new InstanceBuffer(LINE_STRIDE),
-    arrows: new InstanceBuffer(ARROW_STRIDE),
-    nodes: new InstanceBuffer(NODE_STRIDE),
+    layers: [createLayer(), createLayer()],
     labels: new InstanceBuffer(LABEL_STRIDE),
   };
 }
@@ -384,37 +419,48 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   const { nodes, links, hoveredId, options: opts, palette } = input;
   const hovering = hoveredId !== null;
   const radiusOf = (n: RenderNode) => n.sim.radius * n.screen.scale;
+  const layerOf = (active: boolean) => scene.layers[active ? HIGHLIGHT : BACKGROUND];
 
   scene.labelColor = palette.dark;
   const clip = input.labelClip;
   scene.labelClip = clip && clip.radius > 0 ? [clip.x, clip.y, clip.radius] : [0, 0, 0];
-  scene.field.reset();
-  scene.lines.reset();
-  scene.arrows.reset();
-  scene.nodes.reset();
+  for (const layer of scene.layers) {
+    layer.field.reset();
+    layer.lines.reset();
+    layer.arrows.reset();
+    layer.nodes.reset();
+  }
   scene.labels.reset();
 
+  // Dimmed nodes and links are faded towards the background colour but stay opaque.
+  const dim = (c: RGB) => mixRgb(c, palette.light, DIM_FADE);
   const nodeDimmed = (n: RenderNode) => hovering && opts.focusOnHover && !n.active;
+  // Every link is one solid colour: grey when highlighted, light grey otherwise, and fainter still
+  // behind a hover.
+  const restLinkColor = hovering ? dim(palette.lightgray) : palette.lightgray;
+  const restArrowColor = hovering ? dim(palette.gray) : palette.gray;
+  const linkColor = (link: RenderLink) => (link.active ? palette.gray : restLinkColor);
+  const arrowColor = (link: RenderLink) => (link.active ? palette.gray : restArrowColor);
 
   if (opts.organic) {
-    // Nodes and links merge into one membrane, so hover dimming is baked into its colours.
-    const shade = (n: RenderNode) =>
-      nodeDimmed(n) ? mixRgb(n.stroke, palette.light, 0.8) : n.stroke;
-    const dimTone = hovering ? mixRgb(palette.lightgray, palette.light, 0.8) : palette.lightgray;
+    // Each layer's nodes and links merge into its own membrane.
+    const shade = (n: RenderNode) => (nodeDimmed(n) ? dim(n.stroke) : n.stroke);
     scene.membrane = {
       blend: BASE_BLEND_PX * opts.organicBlend,
       edgeWidth: Math.max(opts.linkThickness, 0.5) / 2,
-      glow: opts.organicGlow,
     };
+    // The highlight has no halo, so its edges stay crisp against the background.
+    scene.layers[BACKGROUND].glow = opts.organicGlow;
+    scene.layers[HIGHLIGHT].glow = 0;
     scene.lineHalfWidth = 0;
 
     for (const n of nodes) {
       const v = n.screen.visibility;
       if (v <= HIDDEN) continue;
-      const o = scene.field.alloc();
-      const d = scene.field.data;
+      const field = layerOf(n.active).field;
+      const o = field.alloc();
+      const d = field.data;
       const r = radiusOf(n);
-      const c = shade(n);
       d[o] = 0;
       d[o + 1] = n.screen.x;
       d[o + 2] = n.screen.y;
@@ -422,20 +468,18 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       d[o + 4] = n.screen.y;
       d[o + 5] = r;
       d[o + 6] = r;
-      put3(d, o + 7, c);
-      put3(d, o + 10, c);
-      put3(d, o + 13, c);
-      d[o + 16] = v;
-      d[o + 17] = v;
+      put3(d, o + 7, shade(n));
+      d[o + 10] = v;
+      d[o + 11] = v;
     }
     for (const link of links) {
       if (!link.drawLine) continue;
       const s = link.source;
       const t = link.target;
       if (s.screen.visibility <= HIDDEN && t.screen.visibility <= HIDDEN) continue;
-      const tone = link.active ? palette.gray : dimTone;
-      const o = scene.field.alloc();
-      const d = scene.field.data;
+      const field = layerOf(link.active).field;
+      const o = field.alloc();
+      const d = field.data;
       d[o] = 1;
       d[o + 1] = s.screen.x;
       d[o + 2] = s.screen.y;
@@ -444,86 +488,67 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       // Where a link flares into its nodes.
       d[o + 5] = radiusOf(s) * 0.55;
       d[o + 6] = radiusOf(t) * 0.55;
-      put3(d, o + 7, shade(s));
-      put3(d, o + 10, shade(t));
-      put3(d, o + 13, tone);
+      put3(d, o + 7, linkColor(link));
       // A link fades out along its length towards a node that is shrinking away.
-      d[o + 16] = s.screen.visibility;
-      d[o + 17] = t.screen.visibility;
+      d[o + 10] = s.screen.visibility;
+      d[o + 11] = t.screen.visibility;
     }
   } else {
     scene.membrane = null;
     scene.lineHalfWidth = opts.linkThickness / 2;
     if (opts.linkThickness > 0) {
-      // Two passes so highlighted links are drawn on top.
-      for (let pass = 0; pass < 2; pass++) {
-        const highlighted = pass === 1;
-        const color = highlighted ? palette.gray : palette.lightgray;
-        const alpha = hovering && !highlighted ? 0.2 : 1;
-        for (const link of links) {
-          if (link.active !== highlighted || !link.drawLine) continue;
-          const v = Math.min(link.source.screen.visibility, link.target.screen.visibility);
-          if (v <= HIDDEN) continue;
-          const o = scene.lines.alloc();
-          const d = scene.lines.data;
-          d[o] = link.source.screen.x;
-          d[o + 1] = link.source.screen.y;
-          d[o + 2] = link.target.screen.x;
-          d[o + 3] = link.target.screen.y;
-          put3(d, o + 4, color);
-          d[o + 7] = alpha * v;
-        }
+      for (const link of links) {
+        if (!link.drawLine) continue;
+        const v = Math.min(link.source.screen.visibility, link.target.screen.visibility);
+        if (v <= HIDDEN) continue;
+        const lines = layerOf(link.active).lines;
+        const o = lines.alloc();
+        const d = lines.data;
+        d[o] = link.source.screen.x;
+        d[o + 1] = link.source.screen.y;
+        d[o + 2] = link.target.screen.x;
+        d[o + 3] = link.target.screen.y;
+        put3(d, o + 4, linkColor(link));
+        d[o + 7] = v;
       }
     }
   }
 
   if (opts.arrows) {
     const size = 2 * Math.sqrt(opts.linkThickness);
-    for (let pass = 0; pass < 2; pass++) {
-      const highlighted = pass === 1;
-      const alpha = hovering && !highlighted ? 0.2 : 1;
-      for (const link of links) {
-        if (link.active !== highlighted) continue;
-        const s = link.source.screen;
-        const t = link.target.screen;
-        const v = Math.min(s.visibility, t.visibility);
-        if (v <= HIDDEN) continue;
-        const dx = t.x - s.x;
-        const dy = t.y - s.y;
-        const dist = Math.hypot(dx, dy);
-        const tipOffset = radiusOf(link.target) + 1;
-        if (!(dist > tipOffset + 4 * size)) continue;
-        // Obsidian's arrowhead, with its tip on the target's edge.
-        const ux = dx / dist;
-        const uy = dy / dist;
-        const o = scene.arrows.alloc();
-        const d = scene.arrows.data;
-        d[o] = t.x - ux * tipOffset;
-        d[o + 1] = t.y - uy * tipOffset;
-        d[o + 2] = ux;
-        d[o + 3] = uy;
-        d[o + 4] = size;
-        put3(d, o + 5, palette.gray);
-        d[o + 8] = alpha * v;
-      }
+    for (const link of links) {
+      const s = link.source.screen;
+      const t = link.target.screen;
+      const v = Math.min(s.visibility, t.visibility);
+      if (v <= HIDDEN) continue;
+      const dx = t.x - s.x;
+      const dy = t.y - s.y;
+      const dist = Math.hypot(dx, dy);
+      const tipOffset = radiusOf(link.target) + 1;
+      if (!(dist > tipOffset + 4 * size)) continue;
+      // Obsidian's arrowhead, with its tip on the target's edge.
+      const ux = dx / dist;
+      const uy = dy / dist;
+      const arrows = layerOf(link.active).arrows;
+      const o = arrows.alloc();
+      const d = arrows.data;
+      d[o] = t.x - ux * tipOffset;
+      d[o + 1] = t.y - uy * tipOffset;
+      d[o + 2] = ux;
+      d[o + 3] = uy;
+      d[o + 4] = size;
+      put3(d, o + 5, arrowColor(link));
+      d[o + 8] = v;
     }
   }
 
+  // The hovered node goes last, so none of its neighbours is drawn over it.
+  let hovered: RenderNode | null = null;
   for (const n of nodes) {
-    const v = n.screen.visibility;
-    if (v <= HIDDEN) continue;
-    const r = radiusOf(n);
-    const o = scene.nodes.alloc();
-    const d = scene.nodes.data;
-    d[o] = n.screen.x;
-    d[o + 1] = n.screen.y;
-    d[o + 2] = r;
-    d[o + 3] = n.shape;
-    put3(d, o + 4, n.fill);
-    put3(d, o + 7, n.stroke);
-    d[o + 10] = r * n.strokeFactor;
-    d[o + 11] = (nodeDimmed(n) ? 0.2 : 1) * v;
+    if (n.sim.id === hoveredId) hovered = n;
+    else pushNode(layerOf(n.active).nodes, n, nodeDimmed(n) ? dim : null);
   }
+  if (hovered) pushNode(layerOf(hovered.active).nodes, hovered, null);
 
   const labelOpacity = clamp(input.labelOpacity ?? 1, 0, 1);
   if (labelOpacity <= HIDDEN) return scene;
@@ -552,6 +577,23 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   if (hoveredNode) pushReadableLabel(scene, hoveredNode, labelOpacity, input.bounds);
 
   return scene;
+}
+
+/** Adds node `n`, with its colours faded by `dim` if given; vanished nodes are left out. */
+function pushNode(buf: InstanceBuffer, n: RenderNode, dim: ((c: RGB) => RGB) | null) {
+  const v = n.screen.visibility;
+  if (v <= HIDDEN) return;
+  const r = n.sim.radius * n.screen.scale;
+  const o = buf.alloc();
+  const d = buf.data;
+  d[o] = n.screen.x;
+  d[o + 1] = n.screen.y;
+  d[o + 2] = r;
+  d[o + 3] = n.shape;
+  put3(d, o + 4, dim ? dim(n.fill) : n.fill);
+  put3(d, o + 7, dim ? dim(n.stroke) : n.stroke);
+  d[o + 10] = r * n.strokeFactor;
+  d[o + 11] = v;
 }
 
 /** A label at least its plain size, faded only by the label radius (and `opacity`). */

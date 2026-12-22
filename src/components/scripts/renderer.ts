@@ -1,5 +1,6 @@
-// Stage 2: draw a Scene into one WebGL2 canvas. Passes, back to front:
-//   membrane (field accumulation, then composite) or plain lines, arrows, nodes, labels.
+// Stage 2: draw a Scene into one WebGL2 canvas. Back to front, for each layer (the background, then
+// the hover highlight): membrane (field accumulation, then composite) or plain lines, arrows,
+// nodes. Then labels, over everything.
 
 import {
   ARROW_FS,
@@ -25,6 +26,7 @@ import {
   NODE_STRIDE,
   type InstanceBuffer,
   type Scene,
+  type SceneLayer,
 } from "./scene";
 
 export interface Renderer {
@@ -222,9 +224,7 @@ function setupResources(
           [2, 4, 1],
           [3, 2, 5],
           [4, 3, 7],
-          [5, 3, 10],
-          [6, 3, 13],
-          [7, 2, 16],
+          [5, 2, 10],
         ],
         ["u_pad", "u_blend", "u_edge"],
       );
@@ -346,34 +346,32 @@ export function createRenderer(
       // CSS pixels per device pixel, for antialiasing.
       const aa = 1 / dpr;
       gl.viewport(0, 0, pixelWidth, pixelHeight);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);
 
       const m = scene.membrane;
-      const membrane = m && scene.field.count > 0 ? r.membrane : null;
       const blend = Math.max(m?.blend ?? 0, 1e-3);
-      if (membrane && m) {
+
+      // The field is summed in its own target, then shaded onto the canvas.
+      function drawMembrane(membrane: Membrane, field: InstanceBuffer, glow: number) {
+        if (!m) return;
         gl.bindFramebuffer(gl.FRAMEBUFFER, membrane.fbo);
-        gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         const p = membrane.field;
-        upload(p, scene.field);
+        upload(p, field);
         useView(p);
         // Cover the whole falloff plus a couple of pixels for antialiasing.
         gl.uniform1f(p.u["u_pad"] ?? null, FIELD_CUTOFF * blend + 2);
         gl.uniform1f(p.u["u_blend"] ?? null, blend);
         gl.uniform1f(p.u["u_edge"] ?? null, m.edgeWidth);
-        gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE);
         gl.bindVertexArray(p.vao);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.field.count);
-      }
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, field.count);
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-
-      if (membrane && m) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         const c = membrane.composite;
         gl.useProgram(c.program);
         gl.activeTexture(gl.TEXTURE0);
@@ -381,37 +379,48 @@ export function createRenderer(
         gl.uniform1i(c.u["u_field"] ?? null, 0);
         gl.uniform1f(c.u["u_blend"] ?? null, blend);
         gl.uniform1f(c.u["u_dpr"] ?? null, dpr);
-        gl.uniform1f(c.u["u_glow"] ?? null, m.glow);
+        gl.uniform1f(c.u["u_glow"] ?? null, glow);
         gl.bindVertexArray(c.vao);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
 
-      if (scene.lines.count > 0) {
-        const p = r.line;
-        upload(p, scene.lines);
-        useView(p);
-        gl.uniform1f(p.u["u_halfWidth"] ?? null, scene.lineHalfWidth);
-        gl.uniform1f(p.u["u_aa"] ?? null, aa);
-        gl.bindVertexArray(p.vao);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.lines.count);
+      // Each layer is drawn whole before the next, so nothing in the background ends up on top of
+      // the highlight.
+      function drawLayer(layer: SceneLayer) {
+        if (layer.field.count > 0 && r.membrane) {
+          drawMembrane(r.membrane, layer.field, layer.glow);
+        }
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+        if (layer.lines.count > 0) {
+          const p = r.line;
+          upload(p, layer.lines);
+          useView(p);
+          gl.uniform1f(p.u["u_halfWidth"] ?? null, scene.lineHalfWidth);
+          gl.uniform1f(p.u["u_aa"] ?? null, aa);
+          gl.bindVertexArray(p.vao);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, layer.lines.count);
+        }
+
+        if (layer.arrows.count > 0) {
+          const p = r.arrow;
+          upload(p, layer.arrows);
+          useView(p);
+          gl.bindVertexArray(p.vao);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, layer.arrows.count);
+        }
+
+        if (layer.nodes.count > 0) {
+          const p = r.node;
+          upload(p, layer.nodes);
+          useView(p);
+          gl.uniform1f(p.u["u_aa"] ?? null, aa);
+          gl.bindVertexArray(p.vao);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, layer.nodes.count);
+        }
       }
 
-      if (scene.arrows.count > 0) {
-        const p = r.arrow;
-        upload(p, scene.arrows);
-        useView(p);
-        gl.bindVertexArray(p.vao);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, scene.arrows.count);
-      }
-
-      if (scene.nodes.count > 0) {
-        const p = r.node;
-        upload(p, scene.nodes);
-        useView(p);
-        gl.uniform1f(p.u["u_aa"] ?? null, aa);
-        gl.bindVertexArray(p.vao);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.nodes.count);
-      }
+      for (const layer of scene.layers) drawLayer(layer);
 
       if (scene.labels.count > 0 && atlasSource) {
         const p = r.label;

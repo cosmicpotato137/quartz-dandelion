@@ -19,7 +19,7 @@ export interface GraphDisplayOptions {
   organic: boolean;
   /** How far apart shapes start melting together, as a multiple of the default. 0.2 to 4. */
   organicBlend: number;
-  /** Opacity of the soft halo around the membrane, 0 to 1. */
+  /** Opacity of the soft halo around the membrane, 0 to 1. The hover highlight has none. */
   organicGlow: number;
   /**
    * How the graph is fitted into the canvas. `"focus"` magnifies the area under the mouse;
@@ -97,13 +97,13 @@ export interface GraphForceOptions {
   /** Length links settle at when nothing else is pulling on them. Obsidian's slider runs from 30 to 500. */
   linkDistance: number;
   /**
-   * While a node is hovered or dragged, milliseconds the rest of the graph keeps moving before it
-   * eases to a stop over `hoverSettleFade`.
+   * While a node is hovered, milliseconds the rest of the graph keeps moving before it eases to a
+   * stop over `hoverSettleFade`. While one is dragged, the whole graph follows `hoverFocusHold`.
    */
   hoverRestHold: number;
   /**
    * While a node is hovered or dragged, milliseconds its neighbourhood keeps moving before it eases
-   * to a stop over `hoverSettleFade`.
+   * to a stop over `hoverSettleFade`. A drag restarts the clock each time the node moves.
    */
   hoverFocusHold: number;
   /** Milliseconds over which hover settling eases the motion down to nothing. 0 stops at once. */

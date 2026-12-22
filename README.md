@@ -107,7 +107,7 @@ interface D3Config {
     organic: boolean;
     /** How far apart shapes start melting together, relative to the default (0.2 to 4) */
     organicBlend: number;
-    /** Opacity of the soft halo around the membrane (0 to 1) */
+    /** Opacity of the soft halo around the membrane (0 to 1); the hover highlight has none */
     organicGlow: number;
     /** "focus" magnifies around the mouse, "scroll" drags the graph under a fixed lens; "auto" picks by device */
     lens: "auto" | "focus" | "scroll";
@@ -145,9 +145,9 @@ interface D3Config {
     linkForce: number;
     /** Length links settle at (30 to 500) */
     linkDistance: number;
-    /** While hovering or dragging, milliseconds the rest of the graph moves before easing to a stop */
+    /** While hovering, milliseconds the rest of the graph moves before easing to a stop */
     hoverRestHold: number;
-    /** While hovering or dragging, milliseconds the hovered neighbourhood moves before easing to a stop */
+    /** While hovering or dragging, milliseconds the hovered neighbourhood (or, dragging, the whole graph) moves before easing to a stop */
     hoverFocusHold: number;
     /** Milliseconds hover settling takes to ease motion down to nothing */
     hoverSettleFade: number;
@@ -166,8 +166,12 @@ Any option you leave out keeps its default, including individual keys inside `di
 
 By default, nodes and links are drawn as one smooth shape: each node is a disc and each link a capsule that flares
 where it meets its nodes and pinches to the link thickness in the middle. They are combined in a 2D signed distance
-field with an exponential smooth-minimum, so links melt into their nodes like a membrane, and each link's colour runs
-from one node's colour to the other's.
+field with an exponential smooth-minimum, so links melt into their nodes like a membrane. Each link is one solid colour,
+so a link stands apart from the nodes it joins.
+
+While a node is hovered, its links and neighbours are drawn as a separate membrane on top of the rest of the graph, so
+nothing in the background melts into the highlight or is drawn over it, and the highlight has no halo, so its edges stay
+crisp. Nodes and links that aren't highlighted are faded towards the background colour rather than made see-through.
 
 Every node also grows with its number of links, starting from the first one, up to a cap.
 
@@ -203,6 +207,10 @@ without being pushed by the rest, and the rest neither pushes nor is held by it;
 The hovered group is pulled towards the hovered node instead of the middle of the graph, while the rest keeps its usual
 centre. The hovered node itself stays where it was hovered: it pushes and pulls its neighbours but is not moved by them.
 The canvas fit is held during hover so the focused neighbourhood is not zoomed back out.
+
+Dragging a node keeps the graph in one group instead: its neighbours still gather around it, and every link stays a
+spring, so the neighbours' own links pull the rest of the graph along behind them. The whole graph comes to rest on the
+hovered group's schedule once the node is held still.
 
 The physics comes to rest while you hover: by default the rest of the graph stops after about two seconds and the
 hovered group after about three, and nothing is recomputed until the hover changes. The hovered group still answers
@@ -250,8 +258,8 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | ------------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `display.hoverLinkSlack` | `14`    | Pixels the pointer may stray from one of the hovered node's highlighted links and keep the hover, so it can travel down the link to the neighbour at the other end, which then takes the hover. 0 keeps the hover only on the node.                                                    |
 | `display.hoverShift`     | `1`     | How far the highlighted nodes move against the mouse while hovering, as a multiple of how far the mouse moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them where they are. Only a mouse moving away from the middle of the graph shifts them. |
-| `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover or drag starts before it eases to a stop.                                                                                                                                                                                |
-| `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered or dragged node's neighbourhood keeps moving before it eases to a stop.                                                                                                                                                                                       |
+| `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover starts before it eases to a stop. While a node is dragged, the whole graph follows `hoverFocusHold` instead.                                                                                                             |
+| `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered or dragged node's neighbourhood keeps moving before it eases to a stop. Each move of a dragged node restarts the clock.                                                                                                                                       |
 | `forces.hoverSettleFade` | `1000`  | Milliseconds either group takes to ease from moving to standing still. 0 stops it at once.                                                                                                                                                                                             |
 
 These existing settings also change how the lens looks:
@@ -363,8 +371,8 @@ Each frame then runs in two stages:
    simulation steps the node positions, the layout is fitted to the canvas and placed through the lens (`lens.ts`),
    and `scene.ts` turns the placed nodes and hover state into flat instance buffers in screen pixels, one per render
    pass. This stage is plain data with no WebGL, and is unit tested.
-2. **Render** - `renderer.ts` uploads those buffers and draws everything into one WebGL2 canvas, back to front: the
-   organic membrane (or plain lines), arrows, nodes, then labels. Labels are rasterised once into a texture atlas
+2. **Render** - `renderer.ts` uploads those buffers and draws everything into one WebGL2 canvas, back to front: for
+   the background and then the hover highlight, the organic membrane (or plain lines), arrows and nodes; then labels. Labels are rasterised once into a texture atlas
    (`labels.ts`) and drawn as one batch. Shaders live in `shaders.ts`.
 
 D3 is loaded from a CDN when the graph is first rendered, and is used only for physics.

@@ -5,6 +5,7 @@ import {
   boundsForce,
   buildGraphModel,
   centreForce,
+  createSimulation,
   focusGroups,
   groupedLinkStrengths,
   partitionedForce,
@@ -30,11 +31,13 @@ import {
 } from "../src/components/scripts/lens";
 import {
   ARROW_STRIDE,
+  BACKGROUND,
   BASE_BLEND_PX,
+  DIM_FADE,
   FIELD_STRIDE,
+  HIGHLIGHT,
   InstanceBuffer,
   LABEL_STRIDE,
-  LINE_STRIDE,
   NODE_STRIDE,
   SHAPE_DISC,
   applyHover,
@@ -235,23 +238,50 @@ function setup(options: Partial<SceneOptions> = {}): SceneInput {
 }
 
 describe("buildScene", () => {
+  const bg = (scene: ReturnType<typeof buildScene>) => scene.layers[BACKGROUND];
+  const hl = (scene: ReturnType<typeof buildScene>) => scene.layers[HIGHLIGHT];
+
   it("puts nodes and drawn links into the membrane field when organic", () => {
     const scene = buildScene(setup());
     expect(scene.membrane).not.toBeNull();
-    expect(scene.field.count).toBe(3 + 2);
-    expect(scene.lines.count).toBe(0);
-    expect(scene.nodes.count).toBe(3);
+    // Nothing is hovered, so everything is in the background layer.
+    expect(bg(scene).field.count).toBe(3 + 2);
+    expect(bg(scene).lines.count).toBe(0);
+    expect(bg(scene).nodes.count).toBe(3);
+    expect(hl(scene).field.count + hl(scene).nodes.count).toBe(0);
     expect(scene.labels.count).toBe(3);
 
-    const f = scene.field.data;
-    // First edge record starts after the three nodes: a -> b, coloured by its end nodes.
+    const f = bg(scene).field.data;
+    expect(Array.from(f.subarray(7, 10))).toEqual(red);
+    // First edge record starts after the three nodes: a -> b, in one solid link colour.
     const o = 3 * FIELD_STRIDE;
     expect(f[o]).toBe(1);
     expect(Array.from(f.subarray(o + 1, o + 5))).toEqual([0, 0, 100, 0]);
-    expect(Array.from(f.subarray(o + 7, o + 10))).toEqual(red);
-    expect(Array.from(f.subarray(o + 10, o + 13))).toEqual(blue);
-    expect(Array.from(f.subarray(o + 13, o + 16))).toEqual(palette.lightgray.map(Math.fround));
-    expect(Array.from(f.subarray(o + 16, o + 18))).toEqual([1, 1]);
+    expect(Array.from(f.subarray(o + 7, o + 10))).toEqual(palette.lightgray.map(Math.fround));
+    expect(Array.from(f.subarray(o + 10, o + 12))).toEqual([1, 1]);
+  });
+
+  it("gives the highlight its own membrane, drawn over the background", () => {
+    const input = setup();
+    applyHover(input.nodes, input.links, "c");
+    input.hoveredId = "c";
+    const scene = buildScene(input);
+    // a and a -> b in the background; b, c and b -> c highlighted, the hovered c last.
+    expect(bg(scene).field.count).toBe(1 + 1);
+    expect(hl(scene).field.count).toBe(2 + 1);
+    expect(bg(scene).nodes.count).toBe(1);
+    expect(hl(scene).nodes.count).toBe(2);
+    // Only the background has a halo.
+    expect([bg(scene).glow, hl(scene).glow]).toEqual([0.25, 0]);
+    expect(Array.from(hl(scene).nodes.data.subarray(NODE_STRIDE, NODE_STRIDE + 2))).toEqual([
+      0, 100,
+    ]);
+    const link = (data: Float32Array, i: number) => Array.from(data.subarray(i + 7, i + 10));
+    // Links are one solid colour each: grey when highlighted, faded light grey otherwise.
+    expect(link(hl(scene).field.data, 2 * FIELD_STRIDE)).toEqual(palette.gray.map(Math.fround));
+    expect(link(bg(scene).field.data, FIELD_STRIDE)).toEqual(
+      mixRgb(palette.lightgray, palette.light, DIM_FADE).map(Math.fround),
+    );
   });
 
   it("keeps effect sizes fixed in pixels however big the lens makes nodes", () => {
@@ -263,35 +293,52 @@ describe("buildScene", () => {
     expect(b.membrane).toEqual(a.membrane);
     expect(a.membrane!.blend).toBe(BASE_BLEND_PX);
     // Nodes themselves do grow.
-    expect(b.nodes.data[2]).toBe(3 * a.nodes.data[2]!);
+    expect(bg(b).nodes.data[2]).toBe(3 * bg(a).nodes.data[2]!);
   });
 
-  it("draws plain lines, highlighted ones last, when not organic", () => {
+  it("draws plain, solid lines, highlighted ones in their own layer, when not organic", () => {
     const input = setup({ organic: false });
     applyHover(input.nodes, input.links, "c");
     input.hoveredId = "c";
     const scene = buildScene(input);
     expect(scene.membrane).toBeNull();
-    expect(scene.field.count).toBe(0);
-    expect(scene.lines.count).toBe(2);
-    const l = scene.lines.data;
-    // a -> b is dimmed and first; b -> c is highlighted and last.
-    expect(l[7]).toBeCloseTo(0.2);
-    expect(Array.from(l.subarray(LINE_STRIDE, LINE_STRIDE + 4))).toEqual([100, 0, 0, 100]);
-    expect(l[LINE_STRIDE + 7]).toBe(1);
+    expect(bg(scene).field.count + hl(scene).field.count).toBe(0);
+    expect(bg(scene).lines.count).toBe(1);
+    expect(hl(scene).lines.count).toBe(1);
+    // a -> b is dimmed by fading its colour, not its opacity, so crossing lines don't blend.
+    const dimmed = bg(scene).lines.data;
+    expect(Array.from(dimmed.subarray(4, 7))).toEqual(
+      mixRgb(palette.lightgray, palette.light, DIM_FADE).map(Math.fround),
+    );
+    expect(dimmed[7]).toBe(1);
+    // b -> c is highlighted.
+    const lit = hl(scene).lines.data;
+    expect(Array.from(lit.subarray(0, 4))).toEqual([100, 0, 0, 100]);
+    expect(Array.from(lit.subarray(4, 8))).toEqual([...palette.gray.map(Math.fround), 1]);
     expect(scene.lineHalfWidth).toBe(0.5);
+    // With no hover, every line is plain light grey.
+    applyHover(input.nodes, input.links, null);
+    input.hoveredId = null;
+    buildScene(input, scene);
+    expect(bg(scene).lines.count).toBe(2);
+    expect(hl(scene).lines.count).toBe(0);
+    expect(Array.from(bg(scene).lines.data.subarray(4, 8))).toEqual([
+      ...palette.lightgray.map(Math.fround),
+      1,
+    ]);
   });
 
   it("adds an arrow per link, tipped on the target's edge", () => {
     const scene = buildScene(setup({ arrows: true }));
-    expect(scene.arrows.count).toBe(3);
-    const d = scene.arrows.data;
+    const arrows = bg(scene).arrows;
+    expect(arrows.count).toBe(3);
+    const d = arrows.data;
     // a -> b: tip is b's radius (plus a pixel) short of b's centre, pointing along +x.
     expect(d[0]).toBeCloseTo(100 - 20 - 1);
     expect(d[1]).toBeCloseTo(0);
     expect(d[2]).toBeCloseTo(1);
     expect(d[3]).toBeCloseTo(0);
-    expect(scene.arrows.count * ARROW_STRIDE).toBeLessThanOrEqual(d.length);
+    expect(arrows.count * ARROW_STRIDE).toBeLessThanOrEqual(d.length);
   });
 
   it("dims unrelated nodes and labels only the hovered node and its links", () => {
@@ -299,11 +346,19 @@ describe("buildScene", () => {
     applyHover(input.nodes, input.links, "a");
     input.hoveredId = "a";
     const scene = buildScene(input);
-    const n = scene.nodes.data;
-    // a and its neighbour b stay opaque; c is dimmed.
-    expect(
-      [n[11], n[NODE_STRIDE + 11], n[2 * NODE_STRIDE + 11]].map((v) => +v!.toFixed(2)),
-    ).toEqual([1, 1, 0.2]);
+    // c is dimmed: faded towards the background but opaque, and under the highlight.
+    const dimmed = bg(scene).nodes;
+    expect(dimmed.count).toBe(1);
+    expect(Array.from(dimmed.data.subarray(0, 2))).toEqual([0, 100]);
+    const faded = mixRgb(red, palette.light, DIM_FADE).map(Math.fround);
+    expect(Array.from(dimmed.data.subarray(4, 10))).toEqual([...faded, ...faded]);
+    expect(dimmed.data[11]).toBe(1);
+    // b, then the hovered a on top, both in their own colours.
+    const lit = hl(scene).nodes;
+    expect(lit.count).toBe(2);
+    expect([lit.data[0], lit.data[NODE_STRIDE]]).toEqual([100, 0]);
+    expect(Array.from(lit.data.subarray(NODE_STRIDE + 4, NODE_STRIDE + 7))).toEqual(red);
+    expect([lit.data[11], lit.data[NODE_STRIDE + 11]]).toEqual([1, 1]);
     // Only b and a have labels, with the hovered label drawn last at full opacity.
     expect(scene.labels.count).toBe(2);
     expect(scene.labels.data[LABEL_STRIDE + 8]).toBe(1);
@@ -363,7 +418,7 @@ describe("buildScene", () => {
     input.hoveredId = "a";
     const hidden = buildScene(input);
     expect(hidden.labels.count).toBe(0);
-    expect(hidden.nodes.count).toBe(input.nodes.length);
+    expect(bg(hidden).nodes.count + hl(hidden).nodes.count).toBe(input.nodes.length);
     input.labelOpacity = 1;
     expect(buildScene(input).labels.count).toBe(2);
   });
@@ -392,21 +447,21 @@ describe("buildScene", () => {
     input.nodes[2]!.screen.visibility = 0;
     const scene = buildScene(input);
     // c is gone from every pass; a keeps its node but loses its label.
-    expect(scene.nodes.count).toBe(2);
+    expect(bg(scene).nodes.count).toBe(2);
     expect(scene.labels.count).toBe(1);
     // Nodes a and b, and the a -> b link; b -> c fades out along its length.
-    expect(scene.field.count).toBe(2 + 2);
+    expect(bg(scene).field.count).toBe(2 + 2);
     const last = 3 * FIELD_STRIDE;
-    expect(Array.from(scene.field.data.subarray(last + 16, last + 18))).toEqual([1, 0]);
+    expect(Array.from(bg(scene).field.data.subarray(last + 10, last + 12))).toEqual([1, 0]);
   });
 
   it("reuses the scene's buffers between frames", () => {
     const input = setup();
     const scene = buildScene(input);
-    const field = scene.field;
+    const field = bg(scene).field;
     buildScene(input, scene);
-    expect(scene.field).toBe(field);
-    expect(scene.field.count).toBe(5);
+    expect(bg(scene).field).toBe(field);
+    expect(field.count).toBe(5);
   });
 });
 
@@ -804,6 +859,69 @@ describe("hover isolation", () => {
     // n1-r1 crosses the groups. Without it n1 and r1 each have one link left, so h-n1 and r1-r2
     // get the full strength of their least-connected end.
     expect(groupedLinkStrengths(links, focus, 1)).toEqual([1, 1, 0, 1]);
+  });
+
+  it("keeps every force joined while dragging, but still gathers the group round its centre", () => {
+    // A stand-in for d3 that records how the simulation sets up its forces.
+    const forces = new Map<string, (alpha: number) => void>();
+    const chargeGroups: string[][] = [];
+    let linkStrength: (l: GraphLink, i: number) => number = () => Number.NaN;
+    const chainable = () => {
+      const f = Object.assign(() => {}, {
+        distance: () => f,
+        distanceMin: () => f,
+        strength: (s: unknown) => {
+          if (typeof s === "function") linkStrength = s as typeof linkStrength;
+          return f;
+        },
+        initialize: (_nodes: GraphNode[]) => {},
+      });
+      return f;
+    };
+    const fresh = nodes.map((n) => ({ ...n, x: 0, y: 0, vx: 0, vy: 0 }));
+    const byId = new Map(fresh.map((n) => [n.id, n]));
+    const freshLinks = links.map((l) => link(byId.get(l.source.id)!, byId.get(l.target.id)!));
+    const sim: Record<string, unknown> = {
+      force(name: string, f: { (alpha: number): void; initialize?: (n: GraphNode[]) => void }) {
+        forces.set(name, f);
+        f.initialize?.(fresh);
+        return sim;
+      },
+    };
+    const d3 = {
+      forceLink: () => chainable(),
+      forceCollide: () => chainable(),
+      forceManyBody: () =>
+        Object.assign(chainable(), {
+          initialize: (group: GraphNode[]) => chargeGroups.push(group.map((n) => n.id)),
+        }),
+      forceSimulation: () => sim,
+    };
+    const simulation = createSimulation(
+      d3,
+      { nodes: fresh, links: freshLinks, linkKeys: new Set() },
+      { centreStrength: 0.5, chargeStrength: -1, linkStrength: 1, linkDistance: 10 },
+    );
+    const strengths = () => freshLinks.map((l, i) => linkStrength(l, i));
+
+    // Hovering splits the physics in two.
+    chargeGroups.length = 0;
+    simulation.isolate(new Set(focus));
+    expect(chargeGroups).toEqual([
+      ["h", "n1", "n2"],
+      ["r1", "r2"],
+    ]);
+    expect(strengths()).toEqual([1, 1, 0, 1]);
+
+    // Dragging keeps one group, so n1 -> r1 stays a spring and pulls the rest along...
+    chargeGroups.length = 0;
+    simulation.isolate(new Set(focus), false);
+    expect(chargeGroups).toEqual([["h", "n1", "n2", "r1", "r2"]]);
+    expect(strengths()).toEqual([1 / 2, 1, 1 / 2, 1]);
+    // ...while the dragged node's neighbourhood is still pulled towards it.
+    simulation.focusCentre([100, 0]);
+    forces.get("centre")!(1);
+    expect(fresh.map((n) => n.vx)).toEqual([50, 50, 50, 0, 0]);
   });
 
   it("pulls the hovered group towards the mouse and the rest towards the origin", () => {

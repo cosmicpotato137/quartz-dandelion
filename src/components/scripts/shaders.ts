@@ -24,19 +24,15 @@ layout(location = 0) in vec2 a_corner;
 layout(location = 1) in float a_type;
 layout(location = 2) in vec4 a_seg;
 layout(location = 3) in vec2 a_radii;
-layout(location = 4) in vec3 a_c0;
-layout(location = 5) in vec3 a_c1;
-layout(location = 6) in vec3 a_tone;
-layout(location = 7) in vec2 a_vis;
+layout(location = 4) in vec3 a_color;
+layout(location = 5) in vec2 a_vis;
 ${VIEW}
 uniform float u_pad;   // margin around each shape
 out vec2 v_world;
 flat out float v_type;
 flat out vec4 v_seg;
 flat out vec2 v_radii;
-flat out vec3 v_c0;
-flat out vec3 v_c1;
-flat out vec3 v_tone;
+flat out vec3 v_color;
 flat out vec2 v_vis;
 void main() {
   vec2 a = a_seg.xy;
@@ -53,9 +49,7 @@ void main() {
   v_type = a_type;
   v_seg = a_seg;
   v_radii = a_radii;
-  v_c0 = a_c0;
-  v_c1 = a_c1;
-  v_tone = a_tone;
+  v_color = a_color;
   v_vis = a_vis;
 }`;
 
@@ -65,9 +59,7 @@ in vec2 v_world;
 flat in float v_type;
 flat in vec4 v_seg;
 flat in vec2 v_radii;
-flat in vec3 v_c0;
-flat in vec3 v_c1;
-flat in vec3 v_tone;
+flat in vec3 v_color;
 flat in vec2 v_vis;
 uniform float u_blend;  // smoothing distance k, CSS pixels
 uniform float u_edge;   // link half-width at its thinnest, CSS pixels
@@ -75,11 +67,9 @@ out vec4 outColor;
 void main() {
   vec2 p = v_world;
   float d;
-  vec3 col;
   float vis = v_vis.x;
   if (v_type < 0.5) {
     d = length(p - v_seg.xy) - v_radii.x;
-    col = v_c0;
   } else {
     vec2 pa = p - v_seg.xy;
     vec2 ba = v_seg.zw - v_seg.xy;
@@ -88,8 +78,6 @@ void main() {
     float flare = pow(abs(2.0 * h - 1.0), 3.0);
     float r = u_edge + (max(mix(v_radii.x, v_radii.y, h), u_edge) - u_edge) * flare;
     d = length(pa - ba * h) - r;
-    // Node colour at each end, so links grow out of their nodes, easing into the link tone.
-    col = mix(mix(v_c0, v_c1, smoothstep(0.0, 1.0, h)), v_tone, 0.65 * (1.0 - flare));
     vis = mix(v_vis.x, v_vis.y, h);
   }
   float x = d / u_blend;
@@ -97,7 +85,8 @@ void main() {
   // Clamping the interior keeps the half-float sum from overflowing; deep inside is solid anyway.
   // Scaling the weight by visibility pulls the surface in smoothly as a node shrinks away.
   float w = vis * exp(-max(x, -4.0)) * (1.0 - smoothstep(${(FIELD_CUTOFF - 2).toFixed(1)}, ${FIELD_CUTOFF.toFixed(1)}, x));
-  outColor = vec4(col * w, w);
+  // Each shape has one solid colour; they only mix where shapes meet.
+  outColor = vec4(v_color * w, w);
 }`;
 
 // A single triangle that covers the whole viewport.

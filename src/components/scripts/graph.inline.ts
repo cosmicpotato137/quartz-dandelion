@@ -664,6 +664,8 @@ import {
       var dragged = null;
       // The node syncPhysics last pinned.
       var pinned = null;
+      // The hovered node and its direct neighbours, from applyHover; empty when nothing is hovered.
+      var activeIds = new Set();
       // Where the mouse last was over the canvas, in canvas pixels; null once it leaves.
       var mousePoint = null;
       // The world point the hovered group is pulled towards: where the hovered node was when the
@@ -676,8 +678,11 @@ import {
       };
 
       // Pins the dragged node, or else the hovered one, and keeps the physics warm while either
-      // lasts: like Obsidian, a held node reheats it less than full strength. Call after changing
-      // `dragged` or `hoveredNodeId`.
+      // lasts: like Obsidian, a held node reheats it less than full strength. Either way the
+      // hovered group gathers around `focusPoint`. A hover simulates that group apart from the
+      // rest; a drag keeps every force acting across the whole graph, so links stay springs and
+      // pull the rest of the graph along after the group. Call after changing `dragged`,
+      // `hoveredNodeId` or `focusPoint`.
       function syncPhysics() {
         var hovered = hoveredNodeId !== null ? renderById.get(hoveredNodeId) : null;
         var pin = dragged || (hovered ? hovered.sim : null);
@@ -690,6 +695,8 @@ import {
           pin.fy = pin.y;
         }
         pinned = pin;
+        simulation.isolate(activeIds, !dragged);
+        simulation.focusCentre(focusPoint);
         simulation.alphaTarget(dragged ? 0.3 : hovered ? 0.18 : 0);
         settleStart = performance.now();
       }
@@ -697,17 +704,16 @@ import {
       function updateHoverInfo(newHoveredId) {
         if (newHoveredId === hoveredNodeId) return;
         hoveredNodeId = newHoveredId;
-        syncPhysics();
-        // The hovered node and its direct neighbours are simulated only against each other, and
-        // the rest only against the rest.
-        simulation.isolate(applyHover(renderNodes, renderLinks, newHoveredId));
+        // The hovered node and its direct neighbours, simulated only against each other (and the
+        // rest only against the rest) unless a node is being dragged.
+        activeIds = applyHover(renderNodes, renderLinks, newHoveredId);
         // The hovered group gathers around the hovered node, wherever the mouse goes after.
         var hovered = newHoveredId !== null ? renderById.get(newHoveredId) : null;
         focusPoint =
           hovered && isFinite(hovered.sim.x) && isFinite(hovered.sim.y)
             ? [hovered.sim.x, hovered.sim.y]
             : null;
-        simulation.focusCentre(focusPoint);
+        syncPhysics();
         simulation.alpha(Math.max(simulation.alpha(), 0.2));
         pullStale = true;
         canvas.style.cursor = newHoveredId !== null ? "pointer" : "";
@@ -1007,8 +1013,8 @@ import {
           pullStale = true;
         }
         // While hovering or dragging, the rest of the graph and then the hovered group ease to a
-        // stop; a drag restarts the clock (syncPhysics). Once both have, the physics isn't stepped at all; the hovered group still moves against the
-        // mouse (shiftFocus).
+        // stop; each drag move restarts the clock. Once both have, the physics isn't stepped at
+        // all; the hovered group still moves against the mouse (shiftFocus).
         if (dragged && pointer) {
           // Re-pin every frame, so the held node sits exactly under the pointer.
           var w = screenToWorld(pointer.last[0], pointer.last[1]);
@@ -1030,7 +1036,8 @@ import {
         if (hoveredNodeId !== null || dragged) {
           var elapsed = lastTime - settleStart;
           var focusMotion = settleFactor(elapsed, focusHold, settleFade);
-          var restMotion = settleFactor(elapsed, restHold, settleFade);
+          // A drag moves the whole graph as one, on the hovered group's schedule.
+          var restMotion = dragged ? focusMotion : settleFactor(elapsed, restHold, settleFade);
           simulation.settle(focusMotion, restMotion);
           // Settled, but still stepped while a neighbour is out of view, so it is brought back.
           still =
