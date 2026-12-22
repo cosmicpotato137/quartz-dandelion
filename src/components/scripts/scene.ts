@@ -291,6 +291,75 @@ export function hitTest(
   return closest;
 }
 
+/** Distance from point (px, py) to the segment from (ax, ay) to (bx, by). */
+export function distanceToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 0 ? clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0, 1) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/**
+ * How far screen point (sx, sy) is from the nearest highlighted (active) link as drawn, straight
+ * between its nodes' screen positions, in pixels; Infinity with none. Links whose nodes have both
+ * vanished don't count.
+ */
+export function activeLinkDistance(links: RenderLink[], sx: number, sy: number): number {
+  let best = Infinity;
+  for (const link of links) {
+    if (!link.active) continue;
+    const s = link.source.screen;
+    const t = link.target.screen;
+    if (s.visibility < 0.5 && t.visibility < 0.5) continue;
+    best = Math.min(best, distanceToSegment(sx, sy, s.x, s.y, t.x, t.y));
+  }
+  return best;
+}
+
+/**
+ * The node that should be hovered with the pointer at screen point (sx, sy), given `held`, the
+ * node hovered now. Off every highlighted link, this is just `hitTest`. While the pointer stays
+ * within `linkSlack` pixels of a highlighted link (see `activeLinkDistance`), the hover is kept, so the
+ * pointer can travel down a link; only another highlighted node (a neighbour reached along the
+ * way) takes it over.
+ */
+export function hoverTarget(
+  nodes: RenderNode[],
+  links: RenderLink[],
+  sx: number,
+  sy: number,
+  held: RenderNode | null,
+  linkSlack: number,
+): RenderNode | null {
+  if (
+    !held ||
+    !(linkSlack > 0) ||
+    isOver(held, sx, sy) ||
+    !(activeLinkDistance(links, sx, sy) <= linkSlack)
+  ) {
+    return hitTest(nodes, sx, sy, held);
+  }
+  let closest: RenderNode | null = null;
+  let closestDist = Infinity;
+  for (const n of nodes) {
+    if (!n.active || n === held || !isOver(n, sx, sy)) continue;
+    const dist = Math.hypot(sx - n.screen.x, sy - n.screen.y);
+    if (dist < closestDist) {
+      closest = n;
+      closestDist = dist;
+    }
+  }
+  return closest ?? held;
+}
+
 export interface SceneInput {
   nodes: RenderNode[];
   links: RenderLink[];

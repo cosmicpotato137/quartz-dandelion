@@ -76,8 +76,18 @@ describe("mergeGraphConfig", () => {
       lensLabelRadius: 160,
       lensSmoothing: 0.7,
       lensTransition: 400,
+      hoverLinkSlack: 14,
+      hoverShift: 1,
     },
-    forces: { centreForce: 0.52, repelForce: 10, linkForce: 1, linkDistance: 250 },
+    forces: {
+      centreForce: 0.52,
+      repelForce: 10,
+      linkForce: 1,
+      linkDistance: 250,
+      hoverRestHold: 1000,
+      hoverFocusHold: 2000,
+      hoverSettleFade: 1000,
+    },
   };
 
   it("keeps defaults for display and forces keys that are not overridden", () => {

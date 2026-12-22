@@ -8,7 +8,7 @@ import {
 } from "@quartz-community/utils";
 import { parseRgb } from "./color";
 import { buildLabelAtlas } from "./labels";
-import { buildGraphModel, createSimulation, pulledLinkDistance } from "./layout";
+import { buildGraphModel, createSimulation, pulledLinkDistance, settleFactor } from "./layout";
 import { clamp, lerp, smoothstep } from "./math";
 import {
   defaultDisplayOptions,
@@ -25,6 +25,7 @@ import {
   buildScene,
   createScene,
   hitTest,
+  hoverTarget,
   labelScale,
   layoutNodeScale,
   projectNodes,
@@ -360,6 +361,16 @@ import {
       var edgePull = lensReach > 0 ? 1 - lensPull : 1;
       // Milliseconds the lens takes to blend between the pull outside and the lens inside.
       var lensTransition = displayNumber("lensTransition", 0);
+      // Hovering: the hover is kept while the mouse stays this close to a highlighted link, so it
+      // can travel down the link to a neighbour, and the highlighted nodes move against the mouse
+      // by `hoverShift` of the distance it moves across the graph.
+      var hoverLinkSlack = displayNumber("hoverLinkSlack", 0);
+      var hoverShift = displayNumber("hoverShift", 0, 4);
+      // While a node is hovered, the rest of the graph moves for `restHold` ms and the hovered
+      // node's neighbourhood for `focusHold` ms, then each eases to a stop over `settleFade` ms.
+      var restHold = Math.max(0, forceNumber("hoverRestHold"));
+      var focusHold = Math.max(0, forceNumber("hoverFocusHold"));
+      var settleFade = Math.max(0, forceNumber("hoverSettleFade"));
       var linkPull = displayNumber("lensLinkPull", 0, 0.9);
       var linkPullRadius = displayNumber("lensLinkPullRadius", 0);
       var hoverLinkPull = Math.min(0.9, linkPull * HOVER_PULL_FACTOR);
@@ -621,9 +632,17 @@ import {
       var dragged = null;
       // The node syncPhysics last pinned.
       var pinned = null;
-      // Where the mouse last was over the canvas, in canvas pixels. While hovering, the hovered
-      // group is pulled towards the world point under it.
+      // Where the mouse last was over the canvas, in canvas pixels; null once it leaves.
       var mousePoint = null;
+      // The world point the hovered group is pulled towards: where the hovered node was when the
+      // hover began, moved along with the group as the mouse shifts it.
+      var focusPoint = null;
+      // When the current hover or drag began (performance.now() time): the physics settles from it.
+      var settleStart = 0;
+      // Set once the mouse leaves the hovered node along one of its links. The hovered group then
+      // holds still at once (bar the shift against the mouse), so the link stays where the mouse
+      // is following it, until another node is hovered.
+      var travelling = false;
       renderer.onRestored = function () {
         dirty = true;
       };
@@ -644,30 +663,55 @@ import {
         }
         pinned = pin;
         simulation.alphaTarget(dragged ? 0.3 : hovered ? 0.18 : 0);
+        settleStart = performance.now();
       }
 
       function updateHoverInfo(newHoveredId) {
         if (newHoveredId === hoveredNodeId) return;
         hoveredNodeId = newHoveredId;
+        travelling = false;
         syncPhysics();
         // The hovered node and its direct neighbours are simulated only against each other, and
         // the rest only against the rest.
         simulation.isolate(applyHover(renderNodes, renderLinks, newHoveredId));
-        updateFocusCentre();
+        // The hovered group gathers around the hovered node, wherever the mouse goes after.
+        var hovered = newHoveredId !== null ? renderById.get(newHoveredId) : null;
+        focusPoint =
+          hovered && isFinite(hovered.sim.x) && isFinite(hovered.sim.y)
+            ? [hovered.sim.x, hovered.sim.y]
+            : null;
+        simulation.focusCentre(focusPoint);
         simulation.alpha(Math.max(simulation.alpha(), 0.2));
         pullStale = true;
         canvas.style.cursor = newHoveredId !== null ? "pointer" : "";
         dirty = true;
       }
 
-      // Keep the hovered group's centre under the mouse. The fit is held while hovering, so this
-      // only moves when the mouse or the lens does.
-      function updateFocusCentre() {
-        if (hoveredNodeId === null || !mousePoint) {
-          simulation.focusCentre(null);
-          return;
+      // Moves the highlighted nodes as one, against the mouse moving from screen point `from` to
+      // `to`: by hoverShift times how far the graph point under the mouse moved, through the lens
+      // as it is now. Moving along a highlighted link keeps the link under the mouse and brings
+      // the neighbour at its end in. Works whether or not the physics has stopped.
+      function shiftFocus(from, to) {
+        var a = screenToWorld(from[0], from[1]);
+        var b = screenToWorld(to[0], to[1]);
+        var dx = (a[0] - b[0]) * hoverShift;
+        var dy = (a[1] - b[1]) * hoverShift;
+        if (!isFinite(dx) || !isFinite(dy) || (dx === 0 && dy === 0)) return;
+        for (var i = 0; i < renderNodes.length; i++) {
+          if (!renderNodes[i].active) continue;
+          var n = renderNodes[i].sim;
+          n.x += dx;
+          n.y += dy;
+          // The hovered node is pinned: move its pin with it.
+          if (n.fx != null) n.fx += dx;
+          if (n.fy != null) n.fy += dy;
         }
-        simulation.focusCentre(screenToWorld(mousePoint[0], mousePoint[1]));
+        if (focusPoint) {
+          focusPoint = [focusPoint[0] + dx, focusPoint[1] + dy];
+          simulation.focusCentre(focusPoint);
+        }
+        pullStale = true;
+        dirty = true;
       }
 
       function openNode(n) {
@@ -690,8 +734,13 @@ import {
         return hitTest(renderNodes, p[0], p[1], held);
       }
 
-      function nodeIdAt(p) {
-        var hit = pickNode(p);
+      // The node to hover with the mouse at p: as pickNode, except that the hover stays put while
+      // the mouse is near one of its highlighted links, passing only to a neighbour it reaches.
+      function hoverIdAt(p) {
+        var held = hoveredNodeId !== null ? renderById.get(hoveredNodeId) || null : null;
+        var hit = hoverTarget(renderNodes, renderLinks, p[0], p[1], held, hoverLinkSlack);
+        // Kept by a link rather than by being on the node: the mouse is on its way somewhere.
+        if (held && hit === held && hitTest([held], p[0], p[1]) !== held) travelling = true;
         return hit ? hit.sim.id : null;
       }
 
@@ -731,11 +780,16 @@ import {
 
       function onPointerMove(event) {
         var p = localPoint(event);
+        var previous = mousePoint;
         mousePoint = p;
         if (!pointer || event.pointerId !== pointer.id) {
           // Plain hovering; the focus lens follows the mouse from onWindowPointerMove.
           if (event.pointerType === "touch") return;
-          updateHoverInfo(nodeIdAt(p));
+          var before = hoveredNodeId;
+          updateHoverInfo(hoverIdAt(p));
+          if (previous && hoveredNodeId !== null && hoveredNodeId === before) {
+            shiftFocus(previous, p);
+          }
           return;
         }
 
@@ -787,6 +841,7 @@ import {
 
       function onPointerLeave(event) {
         if (pointer || event.pointerType === "touch") return;
+        mousePoint = null;
         updateHoverInfo(null);
       }
 
@@ -895,8 +950,21 @@ import {
           dirty = true;
           pullStale = true;
         }
-        if (hoveredNodeId !== null) updateFocusCentre();
-        if (simulation.alpha() >= simulation.alphaMin()) {
+        // While hovering (and not dragging), the rest of the graph and then the hovered group
+        // ease to a stop; the hovered group stops at once if the mouse sets off down a link. Once
+        // both have, the physics isn't stepped at all; the hovered group still moves against the
+        // mouse (shiftFocus).
+        var still = false;
+        if (hoveredNodeId !== null && !dragged) {
+          var elapsed = lastTime - settleStart;
+          var focusMotion = travelling ? 0 : settleFactor(elapsed, focusHold, settleFade);
+          var restMotion = settleFactor(elapsed, restHold, settleFade);
+          simulation.settle(focusMotion, restMotion);
+          still = focusMotion === 0 && restMotion === 0;
+        } else {
+          simulation.settle(1, 1);
+        }
+        if (!still && simulation.alpha() >= simulation.alphaMin()) {
           simulation.tick();
           dirty = true;
           pullStale = true;
@@ -912,6 +980,10 @@ import {
         if (dirty) {
           dirty = false;
           projectNodes(renderNodes, fit, lens, lensEffect);
+          // Nodes and the lens move under a resting mouse too, so check what it is over now.
+          if (hoveredNodeId !== null && mousePoint && !pointer) {
+            updateHoverInfo(hoverIdAt(mousePoint));
+          }
           sceneInput.hoveredId = hoveredNodeId;
           labelClip.x = lens.cx;
           labelClip.y = lens.cy;

@@ -71,6 +71,17 @@ interface GraphDisplayOptions {
      * when the mouse crosses the edge. 0 switches at once.
      */
     lensTransition: number;
+    /**
+     * Pixels the pointer may stray from one of a hovered node's highlighted links and keep the
+     * hover, so it can travel down the link to the neighbour at the other end. 0 keeps the hover
+     * only while the pointer is on the node.
+     */
+    hoverLinkSlack: number;
+    /**
+     * While hovering, how far the highlighted nodes move against the mouse, as a multiple of how far
+     * it moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them.
+     */
+    hoverShift: number;
 }
 interface GraphForceOptions {
     /** Pulls every node towards the centre. Obsidian's slider runs from 0 to 1. */
@@ -81,6 +92,18 @@ interface GraphForceOptions {
     linkForce: number;
     /** Length links settle at when nothing else is pulling on them. Obsidian's slider runs from 30 to 500. */
     linkDistance: number;
+    /**
+     * While a node is hovered, milliseconds the rest of the graph keeps moving before it eases to a
+     * stop over `hoverSettleFade`.
+     */
+    hoverRestHold: number;
+    /**
+     * While a node is hovered, milliseconds its neighbourhood keeps moving before it eases to a stop
+     * over `hoverSettleFade`. It stops at once when the pointer sets off down one of its links.
+     */
+    hoverFocusHold: number;
+    /** Milliseconds over which hover settling eases the motion down to nothing. 0 stops at once. */
+    hoverSettleFade: number;
 }
 
 interface D3Config {

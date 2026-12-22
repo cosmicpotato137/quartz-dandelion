@@ -8,6 +8,8 @@ import {
   groupedLinkStrengths,
   partitionedForce,
   pulledLinkDistance,
+  settleFactor,
+  settleForce,
   type ContentDetails,
   type GraphLink,
   type GraphNode,
@@ -33,8 +35,11 @@ import {
   NODE_STRIDE,
   SHAPE_DISC,
   applyHover,
+  activeLinkDistance,
   buildScene,
+  distanceToSegment,
   hitTest,
+  hoverTarget,
   labelScale,
   layoutNodeScale,
   projectNodes,
@@ -427,6 +432,64 @@ describe("hover and hit testing", () => {
   });
 });
 
+describe("travelling down a highlighted link", () => {
+  // Hovering c highlights c, b and the b-c link, from (0, 100) to (100, 0). d sits on that link
+  // but isn't a neighbour of c.
+  function hoverC() {
+    const input = setup();
+    const d = renderNode("d", 50, 50, red);
+    const nodes = [...input.nodes, d];
+    applyHover(nodes, input.links, "c");
+    const held = nodes[2]!;
+    const at = (x: number, y: number, h: RenderNode | null = held, slack = 14) =>
+      hoverTarget(nodes, input.links, x, y, h, slack)?.sim.id ?? null;
+    return { at };
+  }
+
+  it("measures the distance to a segment, ends included", () => {
+    expect(distanceToSegment(5, 3, 0, 0, 10, 0)).toBe(3);
+    expect(distanceToSegment(-4, 3, 0, 0, 10, 0)).toBe(5);
+    expect(distanceToSegment(13, 4, 0, 0, 10, 0)).toBe(5);
+    expect(distanceToSegment(3, 4, 0, 0, 0, 0)).toBe(5);
+  });
+
+  it("measures the distance to the nearest highlighted link only", () => {
+    const { nodes, links } = setup();
+    expect(activeLinkDistance(links, 50, 10)).toBe(Infinity);
+    applyHover(nodes, links, "c");
+    // a-b (y = 0) is nearer, but only b-c is highlighted.
+    expect(activeLinkDistance(links, 50, 10)).toBeCloseTo(40 / Math.SQRT2);
+    applyHover(nodes, links, "a");
+    expect(activeLinkDistance(links, 50, 10)).toBe(10);
+  });
+
+  it("keeps the hover while the pointer stays near a highlighted link", () => {
+    const { at } = hoverC();
+    expect(at(2, 98)).toBe("c");
+    // Off c, but on the link or within the slack of it.
+    expect(at(30, 70)).toBe("c");
+    expect(at(30, 80)).toBe("c");
+    // Too far from the link: the hover goes, as it did before.
+    expect(at(30, 95)).toBeNull();
+    // Without a hover, being near a link hovers nothing.
+    expect(at(30, 70, null)).toBeNull();
+    // No slack: only the node itself holds the hover.
+    expect(at(30, 70, undefined, 0)).toBeNull();
+  });
+
+  it("hands the hover to the neighbour reached along the link", () => {
+    const { at } = hoverC();
+    expect(at(88, 10)).toBe("b");
+  });
+
+  it("doesn't let a node that isn't highlighted take the hover on the way", () => {
+    const { at } = hoverC();
+    expect(at(50, 50)).toBe("c");
+    // Away from the hover, it is hovered as usual.
+    expect(at(50, 50, null)).toBe("d");
+  });
+});
+
 describe("lens", () => {
   const W = 400;
   const H = 300;
@@ -720,6 +783,40 @@ describe("hover isolation", () => {
       force(1);
       expect([f.vx, f.vy]).toEqual([-5, -10]);
     }
+  });
+
+  it("keeps a group's motion for a while after hovering, then eases it to a stop", () => {
+    expect(settleFactor(0, 1000, 1000)).toBe(1);
+    expect(settleFactor(1000, 1000, 1000)).toBe(1);
+    expect(settleFactor(1500, 1000, 1000)).toBeCloseTo(0.5);
+    expect(settleFactor(1250, 1000, 1000)).toBeGreaterThan(settleFactor(1750, 1000, 1000));
+    expect(settleFactor(2000, 1000, 1000)).toBe(0);
+    expect(settleFactor(60000, 1000, 1000)).toBe(0);
+    // No fade stops it at once.
+    expect(settleFactor(1001, 1000, 0)).toBe(0);
+  });
+
+  it("slows the hovered group and the rest down separately", () => {
+    const moving = (id: string): GraphNode => ({ ...node(id), vx: 10, vy: -4 });
+    const f = moving("f");
+    const r = moving("r");
+    const force = settleForce();
+    force.initialize!([f, r], Math.random);
+
+    // Left alone by default.
+    force(1);
+    expect([f.vx, f.vy, r.vx, r.vy]).toEqual([10, -4, 10, -4]);
+
+    force.setFactors(new Set(["f"]), 0.5, 0);
+    force(1);
+    expect([f.vx, f.vy]).toEqual([5, -2]);
+    expect([r.vx, r.vy]).toEqual([0, -0]);
+
+    // With nothing hovered, every node is in the rest.
+    f.vx = 10;
+    force.setFactors(new Set(), 0, 1);
+    force(1);
+    expect(f.vx).toBe(10);
   });
 
   it("runs a pairwise force separately inside each group", () => {

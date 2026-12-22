@@ -131,6 +131,10 @@ interface D3Config {
     lensSmoothing: number;
     /** Milliseconds to blend between the pull outside the graph and the lens inside it */
     lensTransition: number;
+    /** Pixels the pointer may stray from a hovered node's links and keep the hover (0 = node only) */
+    hoverLinkSlack: number;
+    /** How far highlighted nodes move against the mouse while hovering (0 to 4; 0 = not at all) */
+    hoverShift: number;
   };
   forces: {
     /** Pull towards the centre (0 to 1) */
@@ -141,6 +145,12 @@ interface D3Config {
     linkForce: number;
     /** Length links settle at (30 to 500) */
     linkDistance: number;
+    /** While hovering, milliseconds the rest of the graph moves before easing to a stop */
+    hoverRestHold: number;
+    /** While hovering, milliseconds the hovered neighbourhood moves before easing to a stop */
+    hoverFocusHold: number;
+    /** Milliseconds hover settling takes to ease motion down to nothing */
+    hoverSettleFade: number;
   };
 }
 
@@ -190,11 +200,18 @@ node creates a stronger focused view: the node is pinned in place and its incide
 hovering, the physics runs in two separate groups: the hovered node with its direct neighbours, and everything else.
 Repulsion, collision and link springs act only within a group, so the neighbourhood settles around the hovered node
 without being pushed by the rest, and the rest neither pushes nor is held by it; links between the two groups go slack.
-The hovered group's pull towards the centre follows the mouse instead of the middle of the graph, while the rest keeps
-its usual centre. The hovered node itself stays exactly where it is: it pushes and pulls its neighbours but is not moved.
-The canvas fit is held during hover so the focused neighbourhood is not zoomed back out. A hovered node keeps the hover
-until the pointer leaves it, even if a neighbour drifts underneath. Leaving hover releases the pin and joins the groups
-back into one layout.
+The hovered group is pulled towards the hovered node instead of the middle of the graph, while the rest keeps its usual
+centre. The hovered node itself stays where it was hovered: it pushes and pulls its neighbours but is not moved by them.
+The canvas fit is held during hover so the focused neighbourhood is not zoomed back out.
+
+The physics comes to rest while you hover: by default the rest of the graph stops after about two seconds and the
+hovered group after about three, and nothing is recomputed until the hover changes. The hovered group still answers
+the mouse: as the mouse moves, the highlighted nodes move the same distance the other way, so a neighbour comes to meet
+a mouse heading for it. A hovered node keeps the hover while the pointer is on it, even if a neighbour drifts
+underneath, and also while the pointer stays within `hoverLinkSlack` pixels of one of its highlighted links. That lets you travel down a link: the hovered group
+holds still as soon as you leave the node along a link, and reaching the neighbour at the other end hovers it instead,
+which highlights its own neighbourhood and runs the physics again. Other nodes on the way can't take the hover. Moving
+off every highlighted link ends the hover, which releases the pin and joins the groups back into one layout.
 
 - **`focus`** (default with a mouse) - as the mouse comes within `lensReach` pixels of the graph, the nodes drift
   towards it and those nearest the mouse grow, more the closer it gets. Once it's inside, the lens follows the pointer:
@@ -224,6 +241,16 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensLabelRadius`    | `160`    | No text is drawn more than this many pixels from the lens centre, ever: labels fade out as their node nears the edge of that circle, and any text crossing it is cut off. This holds while hovering and with the mouse away from the graph too (the circle stays where the lens last was). 0 shows every label.                                                                                                                                                                                                                 |
 | `lensSmoothing`      | `0.7`    | `focus` only. How gently the lens follows the mouse and fades in and out: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                    |
+
+### Tuning hover
+
+| Setting                  | Default | What it does                                                                                                                                                                                                                        |
+| ------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `display.hoverLinkSlack` | `14`    | Pixels the pointer may stray from one of the hovered node's highlighted links and keep the hover, so it can travel down the link to the neighbour at the other end, which then takes the hover. 0 keeps the hover only on the node. |
+| `display.hoverShift`     | `1`     | How far the highlighted nodes move against the mouse while hovering, as a multiple of how far the mouse moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them where they are.                 |
+| `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover starts before it eases to a stop.                                                                                                                                     |
+| `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered node's neighbourhood keeps moving before it eases to a stop. It stops at once when the pointer sets off down one of its links.                                                                             |
+| `forces.hoverSettleFade` | `1000`  | Milliseconds either group takes to ease from moving to standing still. 0 stops it at once.                                                                                                                                          |
 
 These existing settings also change how the lens looks:
 

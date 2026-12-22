@@ -1,6 +1,7 @@
 // Stage 1a: turn the content index into the graph model, and set up the physics that lays it out.
 
 import { simplifySlug } from "@quartz-community/utils";
+import { clamp, smoothstep } from "./math";
 import { nodeRadius } from "./obsidian";
 
 export interface ContentDetails {
@@ -315,6 +316,51 @@ export function centreForce(strength: number): CentreForce {
 }
 
 /**
+ * How much of its motion a group keeps `elapsed` ms after a hover began: all of it for `hold` ms,
+ * then easing smoothly down to none over the next `fade` ms, after which the group stands still.
+ */
+export function settleFactor(elapsed: number, hold: number, fade: number): number {
+  if (!(elapsed > hold)) return 1;
+  if (!(fade > 0)) return 0;
+  return 1 - smoothstep(hold, hold + fade, elapsed);
+}
+
+/** Slows the hovered group and the rest down separately, so each can come to a stop on its own. */
+export interface SettleForce extends Force {
+  /**
+   * Scale the velocity of the nodes in `focusIds` by `focus` and of every other node by `rest`
+   * each tick, after the other forces: 1 leaves the physics alone and 0 holds a node still.
+   */
+  setFactors(focusIds: Set<string>, focus: number, rest: number): void;
+}
+
+/** Runs last, so it scales the velocity the other forces gave each node this tick. */
+export function settleForce(): SettleForce {
+  let nodes: GraphNode[] = [];
+  let focusIds = new Set<string>();
+  let focus = 1;
+  let rest = 1;
+
+  const force = ((_alpha: number) => {
+    if (focus === 1 && rest === 1) return;
+    for (const node of nodes) {
+      const k = focusIds.has(node.id) ? focus : rest;
+      node.vx = (node.vx ?? 0) * k;
+      node.vy = (node.vy ?? 0) * k;
+    }
+  }) as SettleForce;
+  force.initialize = (all) => {
+    nodes = all;
+  };
+  force.setFactors = (ids, focusFactor, restFactor) => {
+    focusIds = ids;
+    focus = clamp(focusFactor, 0, 1);
+    rest = clamp(restFactor, 0, 1);
+  };
+  return force;
+}
+
+/**
  * Same forces as Obsidian's graph worker: x/y pull towards the centre, many-body repulsion between
  * every node, link springs scaled from d3's degree-based default, and collision.
  *
@@ -323,9 +369,12 @@ export function centreForce(strength: number): CentreForce {
  * between the two. An empty set joins everything back together.
  *
  * `simulation.focusCentre(point)` moves the centre the hovered neighbourhood is pulled towards
- * (the mouse, in world coordinates); the rest is still pulled towards the origin. The hovered
- * node itself is pinned by the caller (fx/fy), so these forces never move it: it only pushes and
- * pulls its neighbours, which settle around it.
+ * (in world coordinates); the rest is still pulled towards the origin. The hovered node itself is
+ * pinned by the caller (fx/fy), so these forces never move it: it only pushes and pulls its
+ * neighbours, which settle around it.
+ *
+ * `simulation.settle(focus, rest)` damps the hovered neighbourhood and the rest separately (see
+ * `settleForce`), so each can be brought to a stop on its own schedule.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createSimulation(d3: any, model: GraphModel, forces: SimulationForces) {
@@ -342,19 +391,24 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   const collide = partitionedForce(() =>
     d3.forceCollide((d: GraphNode) => Math.max(60, d.radius)).strength(0.5),
   );
+  const settle = settleForce();
 
+  // d3 runs forces in the order they were added, so settling goes last.
   const simulation = d3
     .forceSimulation(model.nodes)
     .force("charge", charge)
     .force("centre", centre)
     .force("link", linkSpring)
-    .force("collide", collide);
+    .force("collide", collide)
+    .force("settle", settle);
 
   /** Takes ownership of `focusIds`: the caller must not change the set afterwards. */
   simulation.isolate = (focusIds: Set<string>) => {
     focus = focusIds;
     // Until the first focusCentre call, the hovered group stays pulled towards the origin.
     centre.setFocus(focus, null);
+    // A new split starts with both groups moving freely.
+    settle.setFactors(focus, 1, 1);
     const groups = focusGroups(model.nodes, focusIds);
     charge.setGroups(groups);
     collide.setGroups(groups);
@@ -364,6 +418,9 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   };
   simulation.focusCentre = (point: [number, number] | null) => {
     centre.setFocus(focus, point);
+  };
+  simulation.settle = (focusFactor: number, restFactor: number) => {
+    settle.setFactors(focus, focusFactor, restFactor);
   };
   return simulation;
 }
