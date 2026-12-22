@@ -36,6 +36,13 @@ export interface D3Config {
   tagToggle: boolean;
   /** Show a node for each external (http/https) link. */
   showExternalLinks: boolean;
+  /**
+   * Hover effects on the graph. When false, a mouse resting on a node does nothing beyond showing
+   * the pointer cursor: no highlight, no pinning or regrouped physics, no extra link pull and no
+   * shift against the mouse. Pressing or dragging a node still highlights its neighbourhood while
+   * the button is held, as on a touch screen. Defaults to true.
+   */
+  hover?: boolean;
   focusOnHover?: boolean;
   /**
    * Width of the graph canvas: a number of pixels or any CSS length ("100%", "40rem", "90vw").
@@ -73,6 +80,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     tagToggle: true,
     showExternalLinks: true,
     removeTags: [],
+    hover: true,
     focusOnHover: false,
     display: defaultDisplayOptions,
     forces: defaultForceOptions,
@@ -87,6 +95,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     tagToggle: true,
     showExternalLinks: true,
     removeTags: [],
+    hover: true,
     focusOnHover: true,
     display: defaultDisplayOptions,
     forces: defaultForceOptions,

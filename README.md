@@ -88,6 +88,8 @@ interface D3Config {
   tagToggle: boolean;
   /** Show external (http/https) links as nodes */
   showExternalLinks: boolean;
+  /** Hover effects: highlight, pinning, regrouped physics and the shift against the mouse (default true) */
+  hover?: boolean;
   /** Dim non-hovered nodes on hover */
   focusOnHover?: boolean;
   /** Canvas width: pixels, or any CSS length ("100%", "40rem", "90vw") */
@@ -253,6 +255,21 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                    |
 
 ### Tuning hover
+
+Set `hover: false` on `localGraph` or `globalGraph` to turn hover off for that graph. A mouse resting on a node then
+only shows the pointer cursor: nothing is highlighted or dimmed, no node is pinned, the physics isn't split into
+groups, links aren't pulled in harder and nothing shifts against the mouse. Clicking still opens the page, and the lens
+works as usual. Pressing or dragging a node still highlights its neighbourhood while the button is held, as it does on
+a touch screen, and lets go on release. With hover off, `hoverLinkSlack` and `hoverShift` do nothing; the hold and
+fade settings still time how a pressed or dragged node settles.
+
+```yaml title="quartz.config.yaml"
+plugins:
+  - source: github:quartz-community/graph
+    options:
+      localGraph:
+        hover: false
+```
 
 | Setting                  | Default | What it does                                                                                                                                                                                                                                                                           |
 | ------------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

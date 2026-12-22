@@ -242,6 +242,9 @@ import {
       var display = config.display || {};
       var forces = config.forces || {};
       var enableDrag = config.drag;
+      // Hover effects (highlight, pinning, regrouped physics, link pull, shift against the mouse).
+      // Off, only a press or drag highlights a node's neighbourhood, and only while it is held.
+      var enableHover = config.hover !== false;
       var scale = numberOr(config.scale, 1);
       var fontSize = numberOr(config.fontSize, 0.6);
       var focusOnHover = !!config.focusOnHover;
@@ -826,6 +829,11 @@ import {
           if (event.pointerType === "touch") return;
           if (!mouseOver) dirty = true;
           mouseOver = true;
+          if (!enableHover) {
+            // Still show that nodes are clickable, without any hover effect.
+            canvas.style.cursor = pickNode(p) ? "pointer" : "";
+            return;
+          }
           var before = hoveredNodeId;
           updateHoverInfo(hoverIdAt(p));
           if (previous && hoveredNodeId !== null && hoveredNodeId === before) {
@@ -876,7 +884,11 @@ import {
           var hit = pickNode(p);
           if (hit) openNode(hit.sim);
         }
-        if (event.pointerType === "touch") updateHoverInfo(null);
+        if (event.pointerType === "touch" || !enableHover) updateHoverInfo(null);
+        // Without hover, a mouse still resting on a node keeps the pointer cursor.
+        if (!enableHover && event.pointerType !== "touch" && pickNode(p)) {
+          canvas.style.cursor = "pointer";
+        }
         dirty = true;
       }
 

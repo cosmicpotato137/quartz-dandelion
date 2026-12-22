@@ -107,6 +107,7 @@
         "tagToggle": true,
         "showExternalLinks": true,
         "removeTags": [],
+        "hover": true,
         "focusOnHover": false,
         "display": {
           "arrows": false,
@@ -150,6 +151,7 @@
         "tagToggle": true,
         "showExternalLinks": true,
         "removeTags": [],
+        "hover": true,
         "focusOnHover": true,
         "display": {
           "arrows": false,
