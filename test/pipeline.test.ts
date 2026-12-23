@@ -455,8 +455,9 @@ describe("buildScene", () => {
     a.screen.scale = 0.25; // shrunk away from the lens: no plain label at threshold 0
     a.screen.labelRange = 0;
     input.labelOpacity = 0;
-    applyHover(input.nodes, input.links, "c");
-    input.hoveredId = "c";
+    // b is hovered, so a, its neighbour, is highlighted.
+    applyHover(input.nodes, input.links, "b");
+    input.hoveredId = "b";
     expect(buildScene(input).labels.count).toBe(0);
     a.labelPin = 1;
     const pinned = buildScene(input);
@@ -477,6 +478,37 @@ describe("buildScene", () => {
     expect(buildScene(input).labels.data[8]).toBe(-0.25);
     a.screen.visibility = 0;
     expect(buildScene(input).labels.count).toBe(0);
+  });
+
+  it("hides a pinned label while its node is in the background of a hover", () => {
+    const input = setup();
+    const a = input.nodes[0]!;
+    a.labelPin = 1;
+    input.labelOpacity = 0;
+    const pinAlpha = () => {
+      const scene = buildScene(input);
+      return scene.labels.count === 0 ? 0 : -scene.labels.data[8]!;
+    };
+    expect(pinAlpha()).toBe(1);
+    // c is hovered: its neighbourhood is b and c, so a is in the background, and its label fades
+    // out as far as the hover has faded in.
+    applyHover(input.nodes, input.links, "c");
+    input.hoveredId = "c";
+    expect(pinAlpha()).toBe(0);
+    input.hoverAmount = 0.25;
+    expect(pinAlpha()).toBeCloseTo(0.75);
+    // Highlighted itself, by its own hover or a neighbour's, it shows in full.
+    input.hoverAmount = 1;
+    for (const id of ["a", "b"]) {
+      applyHover(input.nodes, input.links, id);
+      input.hoveredId = id;
+      expect(pinAlpha()).toBe(1);
+    }
+    // Fading into the highlight, it fades back in.
+    applyHover(input.nodes, input.links, "c");
+    input.hoveredId = "c";
+    a.highlight = 0.5;
+    expect(pinAlpha()).toBeCloseTo(0.5);
   });
 
   it("hands the renderer a circle to cut label text off at", () => {

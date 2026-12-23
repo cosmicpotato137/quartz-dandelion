@@ -510,7 +510,10 @@ import {
           : window.matchMedia && window.matchMedia("(pointer: coarse)").matches
             ? "scroll"
             : "focus";
-      var magnification = displayNumber("lensMagnification", 1, 16);
+      // How much the lens magnifies at its centre: the graph's `lensMagnification`, unless a
+      // director has it magnify by another amount (see `magnify` in the handle).
+      var baseMagnification = displayNumber("lensMagnification", 1, 16);
+      var magnification = baseMagnification;
       var lensReach = displayNumber("lensReach", 0);
       var lensPull = displayNumber("lensPull", 0, 0.9);
       // The pull with the mouse right on the canvas edge, where it hands over to the lens.
@@ -544,7 +547,7 @@ import {
       // Fraction of the way the lens moves towards its target each frame (at 60 fps).
       var lensEase = 1 - displayNumber("lensSmoothing", 0, 0.95);
       // Focus lens: the hovered neighbourhood is kept within this fraction of the way from the
-      // lens centre to the canvas margin (see keepBox).
+      // lens centre to the canvas margin (see keepBox). Follows `magnification`.
       var keepFraction = focusKeepFraction(magnification, KEEP_SCALE);
       // Labels are drawn only while the mouse is over the canvas or a pointer is down on it, fading
       // over `lensTransition` ms. A screen that can't hover (touch only) has no mouse to wait for,
@@ -690,6 +693,9 @@ import {
       // follow it too.
       var lensTarget = [width / 2, height / 2];
       var pullTarget = 1;
+      // A director's `magnify` easing the magnification from one amount to another: how far it has
+      // got, 0 to 1, over `ms` milliseconds. Null when the magnification is settled.
+      var zoom = null;
       var inside = lensMode === "focus" ? 0 : 1;
       var insideTarget = inside;
       // Links near the lens get shorter rest lengths, more the closer the lens is to either end.
@@ -788,6 +794,20 @@ import {
         var step = firstFrame ? 1 : dt / lensTransition;
         var moved = false;
         var ease = 0.15;
+        if (zoom) {
+          zoom.t = firstFrame || !(zoom.ms > 0) ? 1 : Math.min(1, zoom.t + dt / zoom.ms);
+          setMagnification(lerp(zoom.from, zoom.to, smoothstep(0, 1, zoom.t)));
+          if (zoom.t >= 1) {
+            zoom = null;
+            // Neighbours spread by the scroll lens are spaced for the magnification.
+            if (spread) {
+              spread = spreadFor(hoveredNode());
+              updateSpread();
+              pullStale = true;
+            }
+          }
+          moved = true;
+        }
         if (firstFrame) {
           fit = targetFit();
           moved = true;
@@ -830,7 +850,9 @@ import {
           var lx = lerp(lens.cx, c[0], ec);
           var ly = lerp(lens.cy, c[1], ec);
           var pm = lerp(lens.magnification, pullTarget, e);
-          if (Math.abs(pm - pullTarget) < 1e-3) pm = pullTarget;
+          // With the lens inside fully in effect, the pull isn't seen: it moves to its target at
+          // once, so it never shows on its way there once the lens inside fades out.
+          if (Math.abs(pm - pullTarget) < 1e-3 || inside >= 1) pm = pullTarget;
           var ni = approach(inside, insideTarget, step);
           if (
             Math.abs(lx - lens.cx) > 0.01 ||
@@ -863,6 +885,14 @@ import {
         labelsShown = nl;
         firstFrame = false;
         return moved;
+      }
+
+      /** Sets how much the lens magnifies at its centre (the lens inside, for the focus lens). */
+      function setMagnification(m) {
+        magnification = m;
+        keepFraction = focusKeepFraction(m, KEEP_SCALE);
+        if (lens.mix) lens.mix.magnification = m;
+        else lens.magnification = m;
       }
 
       /** Sets the fit; true if it changed noticeably. */
@@ -1869,6 +1899,23 @@ import {
           cachedTargetFit = null;
           aimLens();
           dirty = true;
+        },
+        /**
+         * Has the lens magnify `m` times at its centre (1 to 16; 1: not at all, the plain fitted
+         * graph) in place of the graph's `lensMagnification`, or as the graph has it again (null),
+         * easing there over `fade` ms (default the graph's `lensTransition`; 0: at once). On the
+         * focus lens, this is the lens inside the canvas, round the mouse; the pull outside is as
+         * it was.
+         */
+        magnify: function (m, fade) {
+          var to = m == null ? baseMagnification : clamp(numberOr(m, baseMagnification), 1, 16);
+          var ms = Math.max(0, numberOr(fade, lensTransition));
+          zoom = { from: magnification, to: to, t: 0, ms: ms };
+          dirty = true;
+        },
+        /** Which lens the graph has: "focus" (follows the mouse) or "scroll" (touch screens). */
+        lensMode: function () {
+          return lensMode;
         },
         /** Turns the director's `stableFit` on or off. */
         setStableFit: function (on) {

@@ -139,8 +139,10 @@ export interface RenderNode {
   imageLayer?: number | null;
   /**
    * How far the node's label is pinned on, 0 to 1: a pinned label is drawn at least its plain
-   * size, whatever the lens, the hover and the label opacity say, faded only with the node itself,
-   * and never cut off by the label clip circle. Left out, nothing is pinned.
+   * size, whatever the lens and the label opacity say, faded only with the node itself, and never
+   * cut off by the label clip circle. It is hidden only while the node is in the background of a
+   * hover (another node's neighbourhood is highlighted), as far as the hover has faded in. Left
+   * out, nothing is pinned.
    */
   labelPin?: number;
   /** True for the hovered node and its neighbours. */
@@ -759,7 +761,8 @@ function hasImage(n: RenderNode): boolean {
  * it is at least its plain size and faded only by the label radius, whatever the lens is doing
  * (unless `fadeHidden`: then also as far as the lens hides its node).
  * Either way it is faded by `opacity`. A pinned label (`labelPin`) is shown regardless, as far as
- * it is pinned and its node is visible.
+ * it is pinned and its node is visible, unless its node is in the background of a hover: it fades
+ * out as far as the graph is hovered and the node isn't highlighted.
  */
 function pushNodeLabel(
   scene: Scene,
@@ -773,7 +776,8 @@ function pushNodeLabel(
   // A node drawn as an image is its own label.
   if (hasImage(n)) return;
   const lit = highlightOf(n);
-  const pin = clamp(n.labelPin ?? 0, 0, 1);
+  // A pinned label stays, except on a node in the background of a hover.
+  const pin = clamp(n.labelPin ?? 0, 0, 1) * (1 - hover * (1 - lit));
   const plainScale = labelScale(n.screen.scale);
   const plainAlpha =
     lit < 1 && hover < 1

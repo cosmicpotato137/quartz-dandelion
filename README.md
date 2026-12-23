@@ -535,7 +535,13 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     // `pull` (default lensPull; 0: the plain fitted graph), and the fit isn't held while a node is hovered.
     graph.lensOutside({ box: 200 });
     graph.lensOutside(false); // as usual again
-    graph.pinLabel("intro/hi", true); // always show a node's label, even outside lensLabelRadius
+    // Magnify 1.5 times at the lens centre in place of lensMagnification (1: the plain fitted graph), easing there
+    // over 1000 ms (default lensTransition); magnify(null) goes back to lensMagnification.
+    graph.magnify(1.5, 1000);
+    graph.lensMode(); // "focus" (follows the mouse) or "scroll" (touch screens)
+    // Always show a node's label, even outside lensLabelRadius, except while another node's neighbourhood is
+    // highlighted and this node isn't in it.
+    graph.pinLabel("intro/hi", true);
     graph.reveal(["about", "notes"], { about: "intro/hi" }); // fade nodes in, each budding off its parent
     graph.reveal(["next"], "intro/hi", { fade: 250, pop: true }); // pop in: grow past full size, flung out
     graph.reveal(["more"], "intro/hi", { pop: true, centre: true }); // pop in at the middle of the canvas
