@@ -5,6 +5,12 @@ interface GraphDisplayOptions {
     arrows: boolean;
     /** Lens scale (as log2) at which labels are fully visible; they fade out over the octave below. Obsidian's slider runs from -3 to 3. */
     textFadeThreshold: number;
+    /**
+     * Widest a line of label text may be, as a multiple of the font size (an em holds about two
+     * characters). A longer title wraps onto more lines of about the same length, centred under its
+     * node. 0 keeps every label on one line.
+     */
+    labelWidth: number;
     /** Node size multiplier. Obsidian's slider runs from 0.1 to 5. */
     nodeSize: number;
     /** Link thickness multiplier. Obsidian's slider runs from 0.1 to 5. */

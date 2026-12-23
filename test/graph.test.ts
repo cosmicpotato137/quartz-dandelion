@@ -60,6 +60,7 @@ describe("mergeGraphConfig", () => {
     display: {
       arrows: false,
       textFadeThreshold: 0,
+      labelWidth: 10,
       nodeSize: 1,
       linkThickness: 1,
       imageSize: 2,

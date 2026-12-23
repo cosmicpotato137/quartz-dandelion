@@ -105,6 +105,8 @@ interface D3Config {
     arrows: boolean;
     /** Node scale at which labels fade in (-3 to 3); lower shows labels on smaller nodes */
     textFadeThreshold: number;
+    /** Widest a line of label text may be, in multiples of the font size; longer titles wrap (default 10, 0 = never) */
+    labelWidth: number;
     /** Node size multiplier (0.1 to 5) */
     nodeSize: number;
     /** Link thickness multiplier (0.1 to 5) */
@@ -177,6 +179,11 @@ interface GraphOptions {
 ```
 
 Any option you leave out keeps its default, including individual keys inside `display` and `forces`.
+
+Long titles wrap. No line of a label is wider than `display.labelWidth` times the font size (10 by default, about 20
+characters), so a longer title breaks at spaces onto lines of about the same length, centred under its node. A word too
+long for a line by itself breaks after a hyphen, slash, underscore or dot, or else between letters. Set `labelWidth: 0`
+to keep every label on one line.
 
 ## Organic Rendering
 

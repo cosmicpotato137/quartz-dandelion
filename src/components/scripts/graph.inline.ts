@@ -564,6 +564,7 @@ import {
         dpr,
         renderer.maxTextureSize,
         labelScale(magnification * layoutNodeScale(2)),
+        displayNumber("labelWidth", 0) * fontPx,
       );
       renderer.setLabelAtlas(atlas.canvas);
 
