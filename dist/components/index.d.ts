@@ -10,6 +10,11 @@ interface GraphDisplayOptions {
     /** Link thickness multiplier. Obsidian's slider runs from 0.1 to 5. */
     linkThickness: number;
     /**
+     * How much bigger a node drawn as an image (see `showLinkImages`) is than a plain node with the
+     * same links, 0.5 to 5, so the image can be made out.
+     */
+    imageSize: number;
+    /**
      * Draw nodes and links as one smooth signed-distance-field membrane, so links melt into the nodes
      * they join. Needs WebGL2; browsers without it get plain lines.
      */
@@ -154,6 +159,14 @@ interface D3Config {
     tagToggle: boolean;
     /** Show a node for each external (http/https) link. */
     showExternalLinks: boolean;
+    /**
+     * Draw a node as an image when a page links to it with an image inside the link, as in
+     * `[![](cover.png)](Other Page)` or `[![logo](logo.svg)](https://example.com)`. The node shows the
+     * image in a ring of its usual colour instead of a label under it. The first link found wins
+     * when several give one node an image. External images need CORS headers to be drawn; any image
+     * that can't be loaded leaves its node as it was. Defaults to true.
+     */
+    showLinkImages?: boolean;
     /**
      * Hover effects on the graph. When false, a mouse resting on a node does nothing beyond showing
      * the pointer cursor: no highlight, no pinning or regrouped physics, no extra link pull and no

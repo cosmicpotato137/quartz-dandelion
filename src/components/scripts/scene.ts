@@ -6,6 +6,7 @@
 // makes nodes bigger or smaller.
 
 import { mixRgb, mixRgbInto, type RGB } from "./color";
+import type { ImageRect } from "./images";
 import { distanceOutside, labelRange, project, visibility, type Lens } from "./lens";
 import { clamp, lerp, smoothstep } from "./math";
 import { textAlpha } from "./obsidian";
@@ -52,8 +53,11 @@ export const CELL_STRIDE = 4;
 export const LINE_STRIDE = 8;
 /** tip (2), unit direction (2), size, rgba (4). */
 export const ARROW_STRIDE = 9;
-/** centre (2), radius, shape, fill (3), stroke (3), stroke width, alpha. */
-export const NODE_STRIDE = 12;
+/**
+ * centre (2), radius, shape, fill (3), stroke (3), stroke width, alpha, image dimming, image uv
+ * rect (4; all 0 for a node without an image).
+ */
+export const NODE_STRIDE = 17;
 /** top-left (2), size (2), uv rect (4), alpha. */
 export const LABEL_STRIDE = 9;
 
@@ -128,6 +132,11 @@ export interface RenderNode {
   /** Stroke width as a fraction of the radius; 0 for a solid node. */
   strokeFactor: number;
   label: LabelRect | null;
+  /**
+   * Where the node's image is in the image atlas, once it has loaded. The image fills the node
+   * inside its stroke, over `fill` where it is transparent, and the node has no label.
+   */
+  image?: ImageRect | null;
   /** True for the hovered node and its neighbours. */
   active: boolean;
   /**
@@ -721,6 +730,13 @@ function pushNode(buf: InstanceBuffer, n: RenderNode, dim: number, bg: RGB) {
   mixRgbInto(d, o + 7, n.stroke, bg, dim);
   d[o + 10] = r * n.strokeFactor;
   d[o + 11] = v;
+  // An image is faded towards the fill (already faded towards `bg`) as far as the colours are.
+  d[o + 12] = dim;
+  const image = n.image;
+  d[o + 13] = image ? image.u0 : 0;
+  d[o + 14] = image ? image.v0 : 0;
+  d[o + 15] = image ? image.u1 : 0;
+  d[o + 16] = image ? image.v1 : 0;
 }
 
 /**
@@ -738,6 +754,8 @@ function pushNodeLabel(
   opacity: number,
   bounds: SceneInput["bounds"],
 ) {
+  // A node drawn as an image is its own label.
+  if (n.image) return;
   const lit = highlightOf(n);
   const plainScale = labelScale(n.screen.scale);
   const plainAlpha =

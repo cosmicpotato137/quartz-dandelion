@@ -13,6 +13,11 @@ export interface GraphDisplayOptions {
   /** Link thickness multiplier. Obsidian's slider runs from 0.1 to 5. */
   linkThickness: number;
   /**
+   * How much bigger a node drawn as an image (see `showLinkImages`) is than a plain node with the
+   * same links, 0.5 to 5, so the image can be made out.
+   */
+  imageSize: number;
+  /**
    * Draw nodes and links as one smooth signed-distance-field membrane, so links melt into the nodes
    * they join. Needs WebGL2; browsers without it get plain lines.
    */
@@ -141,6 +146,7 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
   textFadeThreshold: 0,
   nodeSize: 1,
   linkThickness: 1,
+  imageSize: 2,
   organic: true,
   organicStyle: "cells",
   cellSize: 10,

@@ -7,6 +7,7 @@ import {
   resolveBasePath,
 } from "@quartz-community/utils";
 import { parseRgb } from "./color";
+import { buildImageAtlas, imageCellSize, loadImage } from "./images";
 import { buildLabelAtlas } from "./labels";
 import {
   buildGraphModel,
@@ -71,6 +72,8 @@ import {
   var KEEP_TOLERANCE = 0.5;
   // Pixels (in layout space) a dragged node must move in a frame to wake the physics again.
   var DRAG_WAKE_PIXELS = 0.5;
+  // Width of the ring round a node drawn as an image, as a fraction of its radius.
+  var IMAGE_RING = 0.12;
 
   function numberOr(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
@@ -196,6 +199,28 @@ import {
       return externalLinksData;
     }
 
+    // Written by the GraphExternalLinks emitter: the image to draw as each node that a link with
+    // an image inside points to. Fetched once, and only if a graph shows them.
+    var linkImagesData = null;
+    function getLinkImages() {
+      if (!linkImagesData) {
+        linkImagesData = fetch(resolveBasePath("static/graphLinkImages.json"))
+          .then(function (res) {
+            return res.ok ? res.json() : {};
+          })
+          .catch(function (err) {
+            console.warn("[Graph] Could not load link images:", err);
+            return {};
+          });
+      }
+      return linkImagesData;
+    }
+
+    // Link images are http(s) URLs, or paths from the site root.
+    function imageUrl(src) {
+      return /^https?:\/\//i.test(src) ? src : resolveBasePath(src);
+    }
+
     function getVisited() {
       return new Set(JSON.parse(localStorage.getItem(localStorageKey) || "[]"));
     }
@@ -288,6 +313,7 @@ import {
       var fontReady = waitForFont(fontPx + "px " + bodyFont);
       var externalReady =
         config.showExternalLinks !== false ? getExternalLinks() : Promise.resolve({});
+      var linkImagesReady = config.showLinkImages !== false ? getLinkImages() : Promise.resolve({});
 
       // --- 1. Compute: the graph model, then the physics that positions it. ---
 
@@ -307,6 +333,7 @@ import {
       var hideTags = canToggleTags && hideTagsState;
 
       var externalRaw = (await externalReady) || {};
+      var linkImagesRaw = (await linkImagesReady) || {};
       if (isStale()) return function () {};
 
       var model = buildGraphModel({
@@ -319,6 +346,8 @@ import {
         hideTags: hideTags,
         removeTags: config.removeTags || [],
         nodeSize: displayNumber("nodeSize", 0),
+        linkImages: linkImagesRaw,
+        imageSize: displayNumber("imageSize", 0.5, 5),
       });
       var nodes = model.nodes;
 
@@ -486,6 +515,55 @@ import {
         renderNodes.push(renderNode);
         renderById.set(node.id, renderNode);
       }
+      // Nodes that a link with an image inside points to are drawn as plain nodes until their image
+      // loads; then each shows its image in a ring of its colour, with no label. The atlas is
+      // rebuilt (at most once a frame) as images arrive, and an image that fails leaves its node.
+      var imageNodes = renderNodes.filter(function (n) {
+        return !!n.sim.image;
+      });
+      var loadedImages = imageNodes.map(function () {
+        return null;
+      });
+      var imagesStale = false;
+      imageNodes.forEach(function (n, index) {
+        loadImage(imageUrl(n.sim.image)).then(function (image) {
+          if (stopAnimation || !image) return;
+          loadedImages[index] = image;
+          imagesStale = true;
+        });
+      });
+
+      function updateImageAtlas() {
+        // Images are drawn biggest at the lens centre, as labels are.
+        var biggest = 0;
+        for (var i = 0; i < imageNodes.length; i++) {
+          biggest = Math.max(biggest, imageNodes[i].sim.radius);
+        }
+        // Only loaded images take a place in the atlas.
+        var loaded = [];
+        var owners = [];
+        loadedImages.forEach(function (image, index) {
+          if (!image) return;
+          loaded.push(image);
+          owners.push(imageNodes[index]);
+        });
+        var built = buildImageAtlas(
+          loaded,
+          imageCellSize(biggest * magnification * layoutNodeScale(2), dpr),
+          renderer.maxTextureSize,
+        );
+        if (!built) return;
+        renderer.setImageAtlas(built.canvas);
+        owners.forEach(function (n, index) {
+          var rect = built.rects[index];
+          if (!rect) return;
+          n.image = rect;
+          n.shape = SHAPE_DISC;
+          n.fill = palette.light;
+          n.strokeFactor = IMAGE_RING;
+        });
+      }
+
       // Radii never change, so the largest one is fixed too.
       var maxRadius = 0;
       for (var j = 0; j < nodes.length; j++) maxRadius = Math.max(maxRadius, nodes[j].radius);
@@ -1281,6 +1359,11 @@ import {
           pullStale = true;
         }
 
+        if (imagesStale) {
+          imagesStale = false;
+          updateImageAtlas();
+          dirty = true;
+        }
         if (dirty || highlightFading) {
           dirty = false;
           projectNodes(renderNodes, fit, lens, lensEffect);

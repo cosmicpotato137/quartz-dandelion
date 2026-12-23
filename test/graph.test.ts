@@ -62,6 +62,7 @@ describe("mergeGraphConfig", () => {
       textFadeThreshold: 0,
       nodeSize: 1,
       linkThickness: 1,
+      imageSize: 2,
       organic: true,
       organicStyle: "cells",
       cellSize: 10,

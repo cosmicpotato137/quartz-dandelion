@@ -11,9 +11,17 @@ interface ExternalLink {
 /** External links of each page, keyed by full slug. Pages without any are left out. */
 type ExternalLinksIndex = Record<string, ExternalLink[]>;
 /**
- * Writes `static/graphExternalLinks.json` so the graph can draw a node for each external link.
- * Quartz's link crawler only records internal links, so the graph collects external ones itself.
+ * The image to draw as each node that some page links to with an image inside the link, keyed by
+ * the node's ID: a page's simplified slug, or an external link's URL without its `#fragment`.
+ * Images are http(s) URLs, or paths from the site root without a leading slash.
+ */
+type LinkImagesIndex = Record<string, string>;
+/**
+ * Writes `static/graphExternalLinks.json` so the graph can draw a node for each external link, and
+ * `static/graphLinkImages.json` so it can draw a linked image as the node the link points to.
+ * Quartz's link crawler only records internal links and not what is inside them, so the graph
+ * collects these itself.
  */
 declare const GraphExternalLinks: QuartzEmitterPlugin<Partial<GraphOptions>>;
 
-export { type ExternalLink, type ExternalLinksIndex, GraphExternalLinks, GraphOptions };
+export { type ExternalLink, type ExternalLinksIndex, GraphExternalLinks, GraphOptions, type LinkImagesIndex };

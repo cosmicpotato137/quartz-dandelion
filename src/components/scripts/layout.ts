@@ -21,7 +21,12 @@ export interface GraphNode {
   text: string;
   external: boolean;
   tag: boolean;
-  /** World-space radius at zoom 1, from the number of links. */
+  /**
+   * URL of the image drawn as this node, from a link with an image inside it; unset for a plain
+   * node. Relative to the site root unless it is an http(s) URL.
+   */
+  image?: string;
+  /** World-space radius at zoom 1, from the number of links (and bigger for an image). */
   radius: number;
   x?: number;
   y?: number;
@@ -60,6 +65,10 @@ export interface GraphModelInput {
   hideTags?: boolean;
   removeTags: string[];
   nodeSize: number;
+  /** Image to draw as each node that a link with an image inside points to, keyed by node ID. */
+  linkImages?: Record<string, string | undefined>;
+  /** How much bigger a node with an image is than a plain one. Defaults to 1. */
+  imageSize?: number;
 }
 
 export function buildGraphModel(input: GraphModelInput): GraphModel {
@@ -142,6 +151,13 @@ export function buildGraphModel(input: GraphModelInput): GraphModel {
     externalTitles.forEach((_text, url) => neighbourhood.add(url));
   }
 
+  const linkImages = input.linkImages ?? {};
+  const imageSize = input.imageSize ?? 1;
+  const imageOf = (id: string) => {
+    const image = Object.prototype.hasOwnProperty.call(linkImages, id) ? linkImages[id] : undefined;
+    return typeof image === "string" && image !== "" ? image : undefined;
+  };
+
   // Positions are left unset so d3 lays the nodes out in a spiral around the centre.
   const nodes: GraphNode[] = [];
   const nodeMap = new Map<string, GraphNode>();
@@ -153,13 +169,16 @@ export function buildGraphModel(input: GraphModelInput): GraphModel {
       : tag
         ? "#" + id.substring(5)
         : data.get(id)?.title || id;
+    const image = imageOf(id);
+    const radius = nodeRadius(weights.get(id) ?? 0, nodeSize);
     const node: GraphNode = {
       id,
       text,
       external,
       tag,
-      radius: nodeRadius(weights.get(id) ?? 0, nodeSize),
+      radius: image ? radius * imageSize : radius,
     };
+    if (image) node.image = image;
     nodes.push(node);
     nodeMap.set(id, node);
   });

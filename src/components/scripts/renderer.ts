@@ -47,6 +47,8 @@ export interface Renderer {
   /** Called after a lost WebGL context comes back, so the caller can draw again. */
   onRestored: (() => void) | null;
   setLabelAtlas(source: TexImageSource): void;
+  /** The atlas of node images (see images.ts) that nodes' image rects point into. */
+  setImageAtlas(source: TexImageSource): void;
   render(scene: Scene): void;
   destroy(): void;
 }
@@ -105,7 +107,11 @@ interface Resources {
   node: Pass;
   label: Pass;
   atlas: WebGLTexture;
+  images: WebGLTexture;
 }
+
+// The node pass samples node images from this texture unit, which nothing else uses.
+const IMAGE_UNIT = 5;
 
 const VIEW_UNIFORMS = ["u_size"];
 
@@ -216,9 +222,10 @@ function setupResources(
       [1, 4, 0],
       [2, 3, 4],
       [3, 3, 7],
-      [4, 2, 10],
+      [4, 3, 10],
+      [5, 4, 13],
     ],
-    ["u_aa"],
+    ["u_aa", "u_images"],
   );
   const label = pass(
     LABEL_VS,
@@ -236,6 +243,13 @@ function setupResources(
   const atlas = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, atlas);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+  // Until an image atlas is set, a single blank texel that nodes without images never show.
+  const images = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, images);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
   // A canvas-sized render target.
   function target(format: number) {
@@ -333,7 +347,7 @@ function setupResources(
     }
   }
 
-  return { buffers, membrane, line, arrow, node, label, atlas };
+  return { buffers, membrane, line, arrow, node, label, atlas, images };
 }
 
 function deleteResources(gl: WebGL2RenderingContext, r: Resources) {
@@ -358,6 +372,7 @@ function deleteResources(gl: WebGL2RenderingContext, r: Resources) {
     gl.deleteRenderbuffer(c.depth);
   }
   gl.deleteTexture(r.atlas);
+  gl.deleteTexture(r.images);
 }
 
 /**
@@ -390,13 +405,24 @@ export function createRenderer(
 
   let res: Resources | null = setupResources(gl, pixelWidth, pixelHeight, style);
   let atlasSource: TexImageSource | null = null;
+  let imageSource: TexImageSource | null = null;
   let destroyed = false;
 
   function uploadAtlas() {
     if (!res || !atlasSource) return;
-    gl.bindTexture(gl.TEXTURE_2D, res.atlas);
+    uploadTexture(res.atlas, atlasSource);
+  }
+
+  function uploadImages() {
+    if (!res || !imageSource) return;
+    uploadTexture(res.images, imageSource);
+  }
+
+  // Uploads a canvas premultiplied, with mipmaps for drawing it smaller.
+  function uploadTexture(texture: WebGLTexture, source: TexImageSource) {
+    gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlasSource);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -415,6 +441,7 @@ export function createRenderer(
     try {
       res = setupResources(gl, pixelWidth, pixelHeight, style);
       uploadAtlas();
+      uploadImages();
       renderer.onRestored?.();
     } catch (err) {
       console.error("[Graph] Could not restore WebGL:", err);
@@ -442,6 +469,10 @@ export function createRenderer(
     setLabelAtlas(source) {
       atlasSource = source;
       uploadAtlas();
+    },
+    setImageAtlas(source) {
+      imageSource = source;
+      uploadImages();
     },
     render(scene) {
       if (destroyed || !res || gl.isContextLost()) return;
@@ -609,6 +640,9 @@ export function createRenderer(
           upload(p, layer.nodes);
           useView(p);
           gl.uniform1f(p.u["u_aa"] ?? null, aa);
+          gl.activeTexture(gl.TEXTURE0 + IMAGE_UNIT);
+          gl.bindTexture(gl.TEXTURE_2D, r.images);
+          gl.uniform1i(p.u["u_images"] ?? null, IMAGE_UNIT);
           gl.bindVertexArray(p.vao);
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, layer.nodes.count);
         }

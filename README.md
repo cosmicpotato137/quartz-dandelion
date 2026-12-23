@@ -88,6 +88,8 @@ interface D3Config {
   tagToggle: boolean;
   /** Show external (http/https) links as nodes */
   showExternalLinks: boolean;
+  /** Draw a node as the image inside a link that points to it, with no label (default true) */
+  showLinkImages?: boolean;
   /** Hover effects: highlight, pinning, regrouped physics and the shift against the mouse (default true) */
   hover?: boolean;
   /** Dim non-hovered nodes on hover */
@@ -105,6 +107,8 @@ interface D3Config {
     nodeSize: number;
     /** Link thickness multiplier (0.1 to 5) */
     linkThickness: number;
+    /** How much bigger a node drawn as an image is than a plain node with the same links (0.5 to 5) */
+    imageSize: number;
     /** Melt nodes and links into one smooth membrane (WebGL2; falls back to lines) */
     organic: boolean;
     /** "cells": divide the membrane into polygonal cells with straight walls; "goo": smooth */
@@ -375,6 +379,39 @@ plugins:
         showExternalLinks: false
 ```
 
+## Image Links
+
+A link with an image inside it turns the node it points to into that image. Both page and external links work:
+
+```markdown
+[![](covers/book.png)](Reading List)
+[![[logo.png]]](https://example.com)
+```
+
+- The node shows the image cropped to a circle, in a ring of the node's usual colour (`--secondary` for the current
+  page and external links, `--tertiary` for visited pages, `--gray` otherwise), and has **no label**.
+- Image nodes are `display.imageSize` times (2 by default) the size of a plain node with the same links, so the
+  image can be made out.
+- When several links give one node an image, the first one found is used. The image belongs to the node, so it shows
+  in every graph the node appears in.
+- Until its image loads the node is drawn as usual, with its label. If the image can't be loaded it stays that way.
+  Images from another site are only drawn if that site sends CORS headers (WebGL can't draw images it may not read).
+- A link with only an image and no text, to an external URL, takes the image's alt text as its label when it has to
+  fall back to one.
+
+Image links are on by default. Turn them off for either graph with `showLinkImages`:
+
+```yaml title="quartz.config.yaml"
+plugins:
+  - source: github:quartz-community/graph
+    enabled: true
+    options:
+      localGraph:
+        showLinkImages: false
+        display:
+          imageSize: 3
+```
+
 ## Canvas Size
 
 Set `width` and `height` on either graph. Numbers are pixels; strings can be any CSS length.
@@ -440,7 +477,10 @@ The graph needs WebGL2, and shows a message in browsers without it.
 
 Quartz's link crawler only records links between pages, so this plugin is also an emitter: it collects each page's
 external links and writes them to `/static/graphExternalLinks.json`, which the graph fetches when external link nodes are
-shown. The file isn't written when both graphs set `showExternalLinks: false`.
+shown. The file isn't written when both graphs set `showExternalLinks: false`. It also writes
+`/static/graphLinkImages.json`, the image of each node a link with an image inside points to, unless both graphs set
+`showLinkImages: false`. The images are loaded in the browser and drawn into one texture atlas (`images.ts`), which the
+node shader samples.
 
 > [!info]
 > Graph View requires the `ContentIndex` emitter plugin to be present in your Quartz configuration.

@@ -108,7 +108,7 @@ describe("GraphExternalLinks emitter", () => {
       );
 
       const file = path.join(output, "static", "graphExternalLinks.json");
-      expect(written).toEqual([file]);
+      expect(written).toEqual([file, path.join(output, "static", "graphLinkImages.json")]);
       expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
         index: [{ url: "https://example.com", text: "Example" }],
       });
@@ -117,10 +117,10 @@ describe("GraphExternalLinks emitter", () => {
     }
   });
 
-  it("writes nothing when both graphs hide external links", async () => {
+  it("writes nothing when both graphs hide external links and link images", async () => {
     const plugin = GraphExternalLinks({
-      localGraph: { showExternalLinks: false },
-      globalGraph: { showExternalLinks: false },
+      localGraph: { showExternalLinks: false, showLinkImages: false },
+      globalGraph: { showExternalLinks: false, showLinkImages: false },
     });
     const ctx = { argv: { output: "/nonexistent" } } as unknown as BuildCtx;
 
