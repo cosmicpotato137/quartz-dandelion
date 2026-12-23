@@ -165,4 +165,33 @@ describe("canvas size options", () => {
     expect(find(plain, "graph-outer")!.props.style).toBeUndefined();
     expect(find(plain, "global-graph-container")!.props.style).toBeUndefined();
   });
+
+  it("opens tapped nodes on the local graph and selects them first on the global graph", () => {
+    type VNode = { props: { class?: string; "data-cfg"?: string; children?: unknown } };
+    const cfgOf = (node: unknown, cls: string): D3Config | undefined => {
+      if (!node || typeof node !== "object") return undefined;
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const found = cfgOf(child, cls);
+          if (found) return found;
+        }
+        return undefined;
+      }
+      const vnode = node as VNode;
+      if (vnode.props?.class?.split(" ").includes(cls)) return JSON.parse(vnode.props["data-cfg"]!);
+      return cfgOf(vnode.props?.children, cls);
+    };
+    const render = (opts: Parameters<typeof Graph>[0]) =>
+      (Graph(opts) as unknown as (props: object) => unknown)({ displayClass: "", cfg: {} });
+
+    const plain = render({});
+    expect(cfgOf(plain, "graph-container")!.tapAction).toBe("open");
+    expect(cfgOf(plain, "global-graph-container")!.tapAction).toBe("select");
+    const swapped = render({
+      localGraph: { tapAction: "select" },
+      globalGraph: { tapAction: "open" },
+    });
+    expect(cfgOf(swapped, "graph-container")!.tapAction).toBe("select");
+    expect(cfgOf(swapped, "global-graph-container")!.tapAction).toBe("open");
+  });
 });

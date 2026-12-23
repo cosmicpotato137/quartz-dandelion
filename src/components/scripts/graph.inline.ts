@@ -285,6 +285,11 @@ import {
       // Hover effects (highlight, pinning, regrouped physics, link pull, shift against the mouse).
       // Off, only a press or drag highlights a node's neighbourhood, and only while it is held.
       var enableHover = config.hover !== false;
+      // Scroll lens (touch screens): what a tap on a node does. "open" (the default) opens it.
+      // "select" brings it into the lens and highlights it, and a second tap on it opens it; a tap on
+      // empty space brings that spot in and clears the highlight. Selecting is then the only way a
+      // node is highlighted: the centre no longer highlights whatever is scrolled under it.
+      var tapSelects = config.tapAction === "select";
       var scale = numberOr(config.scale, 1);
       var fontSize = numberOr(config.fontSize, 0.6);
       var focusOnHover = !!config.focusOnHover;
@@ -667,6 +672,10 @@ import {
       // focus lens shows it with the mouse at the centre, until the user drags or a node is hovered.
       var scrollFocus = null;
       var velocity = [0, 0];
+      // Scroll lens, tapAction "select": where the last tap sends the view, eased to the centre by
+      // stepView: the tapped node (followed as the physics moves it, until the next touch) or a
+      // world point. Null when not heading anywhere.
+      var panTarget = null;
 
       function graphBounds() {
         var b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
@@ -746,6 +755,21 @@ import {
           fit = targetFit();
           moved = true;
         } else if (lensMode === "scroll") {
+          // A selecting tap eases its target to the centre, and keeps a node there while the
+          // physics moves it; the next touch lets go.
+          if (panTarget && !pointer) {
+            var from = scrollFocus || defaultScrollFocus();
+            var to = clampFocus([panTarget.x, panTarget.y]);
+            var fx = lerp(from[0], to[0], e);
+            var fy = lerp(from[1], to[1], e);
+            if (Math.hypot(to[0] - fx, to[1] - fy) * fit.k * magnification < 0.5) {
+              fx = to[0];
+              fy = to[1];
+              // A spot is reached; a node is followed until the next touch.
+              if (panTarget.id === undefined) panTarget = null;
+            }
+            scrollFocus = [fx, fy];
+          }
           // The scale follows the fit even while hovering, since the lens never leaves the centre
           // for it to zoom away from. The centre tracks the focus exactly, so dragging never lags.
           var ks = lerp(fit.k, targetFit().k, ease);
@@ -847,7 +871,8 @@ import {
       var dragged = null;
       // Scroll lens: the centre of the canvas works as a mouse resting there, hovering whatever the
       // graph brings under it, from the first touch on (a resting mouse doesn't start a hover
-      // either). With hover off, only while a finger is down.
+      // either). With hover off, only while a finger is down. Never with tapAction "select", where
+      // only a tap highlights a node.
       var centreHover = false;
       // The node syncPhysics last pinned.
       var pinned = null;
@@ -1048,8 +1073,10 @@ import {
           }
           updateHoverInfo(hit ? hit.sim.id : null);
         } else {
-          // Scroll lens: a touch wakes the hover at the centre.
-          centreHover = true;
+          // Scroll lens: a touch lets go of where a tap was taking the view, and (unless taps
+          // select) wakes the hover at the centre.
+          panTarget = null;
+          if (!tapSelects) centreHover = true;
           dirty = true;
         }
       }
@@ -1116,15 +1143,33 @@ import {
           insideTarget = 0;
           pullTarget = 1;
         }
-        // A tap (or click) opens the node under it, with either lens, and does nothing else: the
-        // scroll lens is moved around by dragging.
         if (event.type === "pointerup" && tap) {
           var hit = pickNode(p);
-          if (hit) openNode(hit.sim);
+          if (lensMode === "scroll" && tapSelects) {
+            if (hit && hit.sim.id === hoveredNodeId) {
+              // The second tap on a selected node opens it.
+              openNode(hit.sim);
+            } else if (hit) {
+              // The first tap selects a node: it is highlighted and eased into the lens.
+              updateHoverInfo(hit.sim.id);
+              panTarget = hit.sim;
+            } else {
+              // A tap on empty space clears the selection and brings that spot in.
+              updateHoverInfo(null);
+              var w = screenToWorld(p[0], p[1]);
+              if (isFinite(w[0]) && isFinite(w[1])) panTarget = { x: w[0], y: w[1] };
+            }
+            if (panTarget) velocity = [0, 0];
+          } else if (hit) {
+            // Otherwise a tap (or click) opens the node under it, and does nothing else: the
+            // scroll lens is moved around by touch and drag.
+            openNode(hit.sim);
+          }
         }
         if (lensMode === "scroll") {
-          // The centre keeps its hover after the finger lifts, unless hover is off.
-          if (!enableHover) updateHoverInfo(null);
+          // The centre keeps its hover after the finger lifts, unless hover is off. A selection
+          // stays until the next tap.
+          if (!enableHover && !tapSelects) updateHoverInfo(null);
         } else if (event.pointerType === "touch" || !enableHover) {
           updateHoverInfo(null);
         }

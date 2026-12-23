@@ -33,8 +33,9 @@ interface GraphDisplayOptions {
     organicGlow: number;
     /**
      * How the graph is fitted into the canvas. `"focus"` magnifies the area under the mouse;
-     * `"scroll"` is the focus lens with the mouse held at the centre: drag the graph to move nodes
-     * into and out of the lens, and tap a node to open it.
+     * `"scroll"` is the focus lens with the mouse held at the centre: touch and drag the graph to
+     * move nodes into and out of the lens, and tap a node to open it (or select it first; see
+     * `tapAction`).
      * `"auto"` uses `"scroll"` on touch screens and `"focus"` otherwise.
      */
     lens: "auto" | "focus" | "scroll";
@@ -77,7 +78,7 @@ interface GraphDisplayOptions {
      * node nears it, and text crossing it is cut off. 0 shows every label.
      */
     lensLabelRadius: number;
-    /** How gently the focus lens follows the mouse: 0 snaps, 0.95 drifts. */
+    /** How gently the focus lens follows the mouse, and a selecting tap on the scroll lens eases a node to the centre: 0 snaps, 0.95 drifts. */
     lensSmoothing: number;
     /**
      * Focus lens: milliseconds to blend between the pull outside the graph and the lens inside it
@@ -173,6 +174,14 @@ interface D3Config {
      */
     hover?: boolean;
     focusOnHover?: boolean;
+    /**
+     * What a tap on a node does on a touch screen (the "scroll" lens). `"open"` opens its page.
+     * `"select"` highlights it and brings it into the lens, and a second tap opens it; a tap on
+     * empty space brings that spot in and clears the highlight, and nothing else highlights a node
+     * (scrolling doesn't highlight what passes under the centre). Defaults to `"open"` for the local
+     * graph and `"select"` for the global graph. A mouse click under the "focus" lens always opens.
+     */
+    tapAction?: "open" | "select";
     /**
      * Width of the graph canvas: a number of pixels or any CSS length ("100%", "40rem", "90vw").
      * Defaults to the full width of the sidebar for the local graph, and `min(80vw, 80vh)` (a

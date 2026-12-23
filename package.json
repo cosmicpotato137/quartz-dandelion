@@ -110,6 +110,7 @@
         "removeTags": [],
         "hover": true,
         "focusOnHover": false,
+        "tapAction": "open",
         "display": {
           "arrows": false,
           "textFadeThreshold": 0,
@@ -160,6 +161,7 @@
         "removeTags": [],
         "hover": true,
         "focusOnHover": true,
+        "tapAction": "select",
         "display": {
           "arrows": false,
           "textFadeThreshold": 0,

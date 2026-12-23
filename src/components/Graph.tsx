@@ -57,6 +57,14 @@ export interface D3Config {
   hover?: boolean;
   focusOnHover?: boolean;
   /**
+   * What a tap on a node does on a touch screen (the "scroll" lens). `"open"` opens its page.
+   * `"select"` highlights it and brings it into the lens, and a second tap opens it; a tap on
+   * empty space brings that spot in and clears the highlight, and nothing else highlights a node
+   * (scrolling doesn't highlight what passes under the centre). Defaults to `"open"` for the local
+   * graph and `"select"` for the global graph. A mouse click under the "focus" lens always opens.
+   */
+  tapAction?: "open" | "select";
+  /**
    * Width of the graph canvas: a number of pixels or any CSS length ("100%", "40rem", "90vw").
    * Defaults to the full width of the sidebar for the local graph, and `min(80vw, 80vh)` (a
    * square) for the global graph.
@@ -95,6 +103,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     removeTags: [],
     hover: true,
     focusOnHover: false,
+    tapAction: "open",
     display: defaultDisplayOptions,
     forces: defaultForceOptions,
   },
@@ -111,6 +120,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     removeTags: [],
     hover: true,
     focusOnHover: true,
+    tapAction: "select",
     display: defaultDisplayOptions,
     forces: defaultForceOptions,
   },

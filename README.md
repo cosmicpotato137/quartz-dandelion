@@ -94,6 +94,8 @@ interface D3Config {
   hover?: boolean;
   /** Dim non-hovered nodes on hover */
   focusOnHover?: boolean;
+  /** Touch screens: "open" opens a tapped node; "select" highlights it first and opens it on a second tap (local "open", global "select") */
+  tapAction?: "open" | "select";
   /** Canvas width: pixels, or any CSS length ("100%", "40rem", "90vw") */
   width?: number | string;
   /** Canvas height: pixels, or any CSS length */
@@ -262,18 +264,24 @@ off every highlighted link ends the hover, which releases the pin and joins the 
   the nodes under it grow and spread apart while the rest compress towards the edges. Crossing the edge crossfades
   between the two over `lensTransition` milliseconds. Nodes can still be dragged with a mouse.
 - **`scroll`** (default on touch screens) - the `focus` lens with the mouse resting in the middle of the canvas for
-  good: the same fitted graph and the same magnification, centred on the middle of the graph. Dragging moves the graph
-  underneath the lens, with momentum, so nodes slide into the lens and grow, then out of it again; the graph stops once
-  its edge reaches the centre. Nodes dragged past the inset keep shrinking and fade out instead of piling up on the rim.
-  From the first touch on, the centre hovers like a resting mouse: whatever node the graph brings under it is
-  highlighted, pinned and gathers its neighbours, and dragging along a highlighted link hands the hover to the
-  neighbour at its end. The hovered node's neighbours are spread evenly round it, at least `lensSpread` pixels apart,
-  so a busy node's links can each be followed and its neighbours tapped. Dragging is the only way to move around: a
-  tap never moves the graph, and is kept for following links. Tapping a node opens its page (or its URL, for an
-  external link), wherever it is; tapping empty space does nothing. A touch that stops the graph gliding after a fling
-  only stops it. With `hover: false`, the node at the centre is only highlighted while a finger is down, and its
-  neighbours aren't spread. Scrolling by touch and drag works the same on the local and global graph, whatever the
-  `drag` option says: `drag` only lets a mouse move nodes, and a finger never moves a node, with either lens.
+  good: the same fitted graph and the same magnification, centred on the middle of the graph. Touch and drag scrolls
+  the graph underneath the lens, with momentum, so nodes slide into the lens and grow, then out of it again; the graph
+  stops once its edge reaches the centre. Nodes scrolled past the inset keep shrinking and fade out instead of piling up
+  on the rim. A touch that stops the graph gliding after a fling only stops it. Scrolling works the same on the local
+  and global graph, whatever the `drag` option says: `drag` only lets a mouse move nodes, and a finger never moves a
+  node, with either lens. What a tap does is set by `tapAction`, separately for each graph:
+  - **`"open"`** (the local graph's default) - tapping a node opens its page (or its URL, for an external link),
+    wherever it is; tapping empty space does nothing, and a tap never moves the graph. From the first touch on, the
+    centre hovers like a resting mouse: whatever node the graph brings under it is highlighted, pinned and gathers its
+    neighbours, and scrolling along a highlighted link hands the hover to the neighbour at its end. With
+    `hover: false`, the node at the centre is only highlighted while a finger is down.
+  - **`"select"`** (the global graph's default) - the first tap on a node highlights it and eases it into the lens,
+    where it stays until the next touch; tapping it again opens it. Tapping another node selects that one instead, and
+    tapping empty space clears the highlight and brings that spot in. Only a tap highlights a node: scrolling doesn't
+    highlight what passes under the centre, and the selection stays put while you scroll.
+
+  The highlighted node's neighbours are spread evenly round it, at least `lensSpread` pixels apart, so a busy node's
+  links can each be followed and its neighbours tapped. With `hover: false` they aren't spread.
 
 `lens: "auto"` picks `scroll` when the main pointer is coarse (a touch screen) and `focus` otherwise. The global graph
 opens as a square, so the lens has as much room in every direction.
@@ -293,7 +301,7 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensInset`          | `24`     | Pixels between the canvas edge and the box nodes are confined to. Raise it if node edges still touch the border. Labels are also kept inside the canvas: they slide in from the sides and move above nodes near the bottom.                                                                                                                                                                                                                                                                                                     |
 | `lensHideScale`      | `0.9`    | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it's gone at two thirds of it (0.6 by default). Higher hides more of the rim; 0 never hides nodes. Hiding grows with `lensMagnification`, since a stronger lens squeezes the rim harder.                                                                                                                                                                                                                                              |
 | `lensLabelRadius`    | `160`    | No text is drawn more than this many pixels from the lens centre, ever: labels fade out as their node nears the edge of that circle, and any text crossing it is cut off. This holds while hovering and with the mouse away from the graph too (the circle stays where the lens last was). 0 shows every label.                                                                                                                                                                                                                 |
-| `lensSmoothing`      | `0.7`    | `focus` only. How gently the lens follows the mouse and fades in and out: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a selecting tap on the `scroll` lens (`tapAction: "select"`) brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                        |
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                    |
 | `lensSpread`         | `44`     | `scroll` only. While a node is hovered, its neighbours are spread evenly round it in the order they already sit, at least this many pixels apart on screen: in one ring as close as that allows (but clear of the node), or in two staggered rings when one would crowd them. The rings reach no further than where the lens still draws nodes without fading them (see `lensHideScale`), unless the node itself is too big to leave a gap of room. Needs hover. 0 leaves the neighbours to the physics.                        |
 
