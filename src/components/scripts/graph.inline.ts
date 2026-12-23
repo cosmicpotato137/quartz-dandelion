@@ -220,6 +220,23 @@ import {
       return linkImagesData;
     }
 
+    // Written by the GraphExternalLinks emitter: the local and global graph settings. Fetched once,
+    // and only if a directed graph starts from them.
+    var graphConfigsData = null;
+    function getGraphConfigs() {
+      if (!graphConfigsData) {
+        graphConfigsData = fetch(resolveBasePath("static/graphConfig.json"))
+          .then(function (res) {
+            return res.ok ? res.json() : {};
+          })
+          .catch(function (err) {
+            console.warn("[Graph] Could not load the graph settings:", err);
+            return {};
+          });
+      }
+      return graphConfigsData;
+    }
+
     // Link images are http(s) URLs, or paths from the site root.
     function imageUrl(src) {
       return /^https?:\/\//i.test(src) ? src : resolveBasePath(src);
@@ -276,6 +293,21 @@ import {
       if (isStale()) return function () {};
 
       var config = JSON.parse(graph.dataset["cfg"] || "{}");
+      // A director can start from the site's own local or global graph settings, with the
+      // container's settings over them, so its graph looks and behaves exactly like the site's.
+      if (director && (director.baseConfig === "global" || director.baseConfig === "local")) {
+        var configs = await getGraphConfigs();
+        if (isStale()) return function () {};
+        var base = configs[director.baseConfig === "local" ? "localGraph" : "globalGraph"];
+        if (base && typeof base === "object") {
+          config = Object.assign({}, base, config, {
+            display: Object.assign({}, base.display, config.display),
+            forces: Object.assign({}, base.forces, config.forces),
+          });
+        } else {
+          console.warn("[Graph] No graph settings to start from; using the defaults.");
+        }
+      }
       var display = config.display || {};
       var forces = config.forces || {};
       // Whether a mouse can move nodes around (focus lens). A finger or pen never does, so this is
@@ -775,8 +807,10 @@ import {
           var ks = lerp(fit.k, targetFit().k, ease);
           var f = scrollFocus || defaultScrollFocus();
           moved = setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1]);
-        } else if (dragged || hoveredNodeId !== null) {
+        } else if (dragged || (hoveredNodeId !== null && !lensOutside)) {
           // Hold the fit while dragging or hovering, so focus forces don't zoom the node back out.
+          // Not while a director has the lens act as if the mouse were outside the canvas, where
+          // nothing would be hovered to hold it: the whole graph stays fitted.
         } else {
           var target = targetFit();
           var k = lerp(fit.k, target.k, ease);
@@ -1064,8 +1098,10 @@ import {
         }
         if (lensMode === "focus") {
           lensTarget = p;
-          insideTarget = 1;
-          pullTarget = edgePull;
+          if (!lensOutside) {
+            insideTarget = 1;
+            pullTarget = edgePull;
+          }
           if (hit && enableDrag && event.pointerType === "mouse") {
             dragged = hit.sim;
             syncPhysics();
@@ -1195,21 +1231,42 @@ import {
       function onWindowPointerMove(event) {
         if (lensMode !== "focus" || event.pointerType === "touch") return;
         if (pointer && event.pointerId === pointer.id) return;
+        lastClient = [event.clientX, event.clientY];
+        aimLens();
+      }
+
+      // Aims the focus lens at where the mouse last was on the page. Approaching from outside: a
+      // pull that grows linearly. Inside: the full lens, with the pull held at its edge value so
+      // leaving again starts from there. While a director has the lens act as if the mouse were
+      // outside the canvas (see `lensOutside` in the handle), it only ever pulls, as strongly as
+      // the director says, measured from the director's box rather than the canvas.
+      function aimLens() {
+        if (!lastClient) return;
         var rect = canvas.getBoundingClientRect();
-        var outside = distanceOutside(
-          event.clientX,
-          event.clientY,
-          rect.left,
-          rect.top,
-          rect.left + rect.width,
-          rect.top + rect.height,
-        );
-        // Approaching from outside: a pull that grows linearly. Inside: the full lens, with the
-        // pull held at its edge value so leaving again starts from there.
-        var nextPull = outside > 0 ? 1 - lensPull * lensStrength(outside, lensReach) : edgePull;
-        var nextInside = outside > 0 ? 0 : 1;
+        var left = rect.left;
+        var top = rect.top;
+        var right = rect.left + rect.width;
+        var bottom = rect.top + rect.height;
+        if (lensOutside && lensOutside.box) {
+          var mx = rect.left + rect.width / 2;
+          var my = rect.top + rect.height / 2;
+          left = mx - lensOutside.box[0];
+          right = mx + lensOutside.box[0];
+          top = my - lensOutside.box[1];
+          bottom = my + lensOutside.box[1];
+        }
+        var outside = distanceOutside(lastClient[0], lastClient[1], left, top, right, bottom);
+        var nextPull;
+        var nextInside;
+        if (lensOutside) {
+          nextPull = 1 - lensOutside.pull * lensStrength(outside, lensReach);
+          nextInside = 0;
+        } else {
+          nextPull = outside > 0 ? 1 - lensPull * lensStrength(outside, lensReach) : edgePull;
+          nextInside = outside > 0 ? 0 : 1;
+        }
         if (nextPull === pullTarget && nextPull === 1 && nextInside === insideTarget) return;
-        lensTarget = [event.clientX - rect.left, event.clientY - rect.top];
+        lensTarget = [lastClient[0] - rect.left, lastClient[1] - rect.top];
         pullTarget = nextPull;
         insideTarget = nextInside;
         dirty = true;
@@ -1392,14 +1449,21 @@ import {
       var revealFade = director ? Math.max(0, numberOr(director.revealFade, 600)) : 0;
       // Whether any node in play is still fading in.
       var revealing = false;
-      // Reveal requests ({ ids, from }) waiting for the start of the next frame.
+      // Reveal requests ({ ids, from, fade, pop }) waiting for the start of the next frame.
       var pendingReveals = [];
-      // The node drawn towards the mouse (see `follow` in the handle), and how fast it may move,
-      // in screen pixels per second.
+      // The node drawn towards the mouse (see `follow` in the handle), how fast it may move, in
+      // screen pixels per second, and the half width and height of the box round the canvas centre
+      // it is kept in (null: none).
       var followId = null;
       var followSpeed = 0;
+      var followBox = null;
       // Whether following moved a node this frame, so the node under the mouse may have changed.
       var followMoved = false;
+      // Set by a director to have the focus lens behave as if the mouse were outside the canvas
+      // (see `lensOutside` in the handle): { box: [half width, half height] or null, pull }.
+      var lensOutside = null;
+      // Where the mouse last was on the page (client coordinates), so the lens can be re-aimed.
+      var lastClient = null;
 
       // The parent a reveal request names for node `id`: one ID for every node, or one per node
       // in an object or a function.
@@ -1430,11 +1494,24 @@ import {
 
       // Puts a newly revealed node right beside its parent, on the side facing away from the rest
       // of the graph, so it buds off the parent and the physics pushes it out to its place. With no
-      // parent placed, beside a neighbour in play; with none of those, just outside the graph.
-      function placeRevealed(n, parentId) {
+      // parent placed, beside a neighbour in play; with none of those, just outside the graph. A
+      // node that pops in is also flung outwards, so it reaches its place at once. With `centre`, it
+      // appears at the middle of the canvas instead, and the physics carries it to its place.
+      function placeRevealed(n, parentId, pop, centre) {
         n.vx = 0;
         n.vy = 0;
         if (placed(n)) return;
+        if (centre) {
+          var mid = screenToWorld(width / 2, height / 2);
+          if (isFinite(mid[0]) && isFinite(mid[1])) {
+            // A pixel off, in no particular direction, so nodes appearing together can part.
+            var turn = Math.random() * 2 * Math.PI;
+            var off = 1 / Math.max(fit.k, 1e-9);
+            n.x = mid[0] + Math.cos(turn) * off;
+            n.y = mid[1] + Math.sin(turn) * off;
+            return;
+          }
+        }
         var parent = parentId != null && isInPlay(parentId) ? simById.get(parentId) : null;
         if (!placed(parent)) {
           parent = null;
@@ -1469,6 +1546,13 @@ import {
         }
         n.x = x0 + Math.cos(angle) * gap;
         n.y = y0 + Math.sin(angle) * gap;
+        if (pop && parent) {
+          // d3 keeps 0.6 of the velocity each tick, so a node flung at v travels 1.5 v in all:
+          // most of a link's length, which the springs and repulsion then settle.
+          var fling = Math.max(0.6 * baseLinkDistance, 3 * (parent.radius + n.radius)) / 1.5;
+          n.vx = Math.cos(angle) * fling;
+          n.vy = Math.sin(angle) * fling;
+        }
       }
 
       // Swaps the simulation for one over the nodes in play now, keeping where every node is, how
@@ -1521,28 +1605,38 @@ import {
             var id = ids[i];
             var sim = simById.get(id);
             if (!sim || inPlay.has(id)) continue;
-            placeRevealed(sim, parentFrom(requests[r].from, id));
+            var pop = !!requests[r].pop;
+            placeRevealed(sim, parentFrom(requests[r].from, id), pop, !!requests[r].centre);
             inPlay.add(id);
             var rn = renderById.get(id);
-            rn.reveal = revealFade > 0 ? 0 : 1;
+            rn.revealMs = Math.max(0, numberOr(requests[r].fade, revealFade));
+            rn.revealPop = pop;
+            rn.reveal = rn.revealMs > 0 ? 0 : 1;
             rn.highlight = 0;
+            if (rn.reveal < 1) revealing = true;
             added++;
           }
         }
         if (added === 0) return;
-        if (revealFade > 0) revealing = true;
         rebuildPlay();
+      }
+
+      // How big a node popping in is drawn, `t` (0 to 1) of the way in: from nothing, past its size
+      // (by about a tenth) and back (an ease-out-back curve).
+      function popScale(t) {
+        var c = 1.70158;
+        var u = t - 1;
+        return Math.max(0, 1 + (c + 1) * u * u * u + c * u * u);
       }
 
       // Fades revealed nodes in; true while any still is.
       function stepReveal(dt) {
         if (!revealing) return false;
-        var step = revealFade > 0 ? dt / revealFade : 1;
         var still = false;
         for (var i = 0; i < renderNodes.length; i++) {
           var n = renderNodes[i];
           if (n.reveal >= 1) continue;
-          n.reveal = Math.min(1, n.reveal + step);
+          n.reveal = n.revealMs > 0 ? Math.min(1, n.reveal + dt / n.revealMs) : 1;
           if (n.reveal < 1) still = true;
         }
         revealing = still;
@@ -1581,21 +1675,43 @@ import {
         }
         if (followHeld !== n) releaseFollow();
         followHeld = n;
-        var w = screenToWorld(mousePoint[0], mousePoint[1]);
+        // In a box, the node strains towards a mouse outside it: the further away the mouse, the
+        // closer to the box's edge, which it never quite reaches (tanh on each axis).
+        var tx = mousePoint[0];
+        var ty = mousePoint[1];
+        if (followBox) {
+          tx = width / 2 + followBox[0] * Math.tanh((tx - width / 2) / followBox[0]);
+          ty = height / 2 + followBox[1] * Math.tanh((ty - height / 2) / followBox[1]);
+        }
+        var w = screenToWorld(tx, ty);
         var dx = w[0] - n.x;
         var dy = w[1] - n.y;
         var dist = Math.hypot(dx, dy);
+        if (isFinite(dist) && dist >= 0.5) {
+          var ease = dist * (1 - Math.pow(0.96, dt / (1000 / 60)));
+          var cap = (followSpeed * dt) / 1000 / Math.max(fit.k, 1e-9);
+          var step = Math.min(dist, ease, cap);
+          n.x += (dx / dist) * step;
+          n.y += (dy / dist) * step;
+          followMoved = true;
+        }
+        // The box is a hard limit: however the lens has just moved, the node is drawn inside it.
+        if (followBox) {
+          var at = project(lens, n.x * fit.k + fit.x, n.y * fit.k + fit.y);
+          var bx = clamp(at.x, width / 2 - followBox[0], width / 2 + followBox[0]);
+          var by = clamp(at.y, height / 2 - followBox[1], height / 2 + followBox[1]);
+          if (bx !== at.x || by !== at.y) {
+            var back = screenToWorld(bx, by);
+            if (isFinite(back[0]) && isFinite(back[1])) {
+              n.x = back[0];
+              n.y = back[1];
+              followMoved = true;
+            }
+          }
+        }
         n.fx = n.x;
         n.fy = n.y;
-        if (!isFinite(dist) || dist < 0.5) return;
-        var ease = dist * (1 - Math.pow(0.96, dt / (1000 / 60)));
-        var cap = (followSpeed * dt) / 1000 / Math.max(fit.k, 1e-9);
-        var step = Math.min(dist, ease, cap);
-        n.x += (dx / dist) * step;
-        n.y += (dy / dist) * step;
-        n.fx = n.x;
-        n.fy = n.y;
-        followMoved = true;
+        if (!followMoved) return;
         cachedTargetFit = null;
         pullStale = true;
         dirty = true;
@@ -1643,15 +1759,61 @@ import {
         /**
          * Puts nodes in play at the start of the next frame, fading them in. `from` names the node
          * each one buds off: one ID for all, or an object or function giving one per node.
+         * `options.fade` overrides the director's `revealFade` (ms); `options.pop` makes them pop in,
+         * growing past their size and back, and flings them out to their places. `options.centre`
+         * has them appear at the middle of the canvas instead of beside their parents.
          */
-        reveal: function (ids, from) {
-          pendingReveals.push({ ids: [].concat(ids || []), from: from });
+        reveal: function (ids, from, options) {
+          pendingReveals.push({
+            ids: [].concat(ids || []),
+            from: from,
+            fade: options && options.fade,
+            pop: !!(options && options.pop),
+            centre: !!(options && options.centre),
+          });
           dirty = true;
         },
-        /** Draws node `id` towards the mouse at up to `speed` screen pixels a second; null stops. */
-        follow: function (id, speed) {
+        /**
+         * Draws node `id` towards the mouse at up to `speed` screen pixels a second; null stops.
+         * `box`, a size in screen pixels ([width, height] or one number for both), keeps it in a
+         * box that size at the centre of the canvas, straining towards a mouse outside it.
+         */
+        follow: function (id, speed, box) {
           followId = id == null ? null : id;
           followSpeed = numberOr(speed, 120);
+          var bw = Array.isArray(box) ? box[0] : box;
+          var bh = Array.isArray(box) ? box[1] : box;
+          followBox = bw > 0 && bh > 0 ? [bw / 2, bh / 2] : null;
+          dirty = true;
+        },
+        /**
+         * Has the focus lens behave as if the mouse were outside the canvas, or as usual again
+         * (false). It doesn't magnify round the mouse; it pulls the graph towards it, by how far the
+         * mouse is outside `options.box` (a size in screen pixels at the middle of the canvas,
+         * [width, height] or one number; without one, the canvas itself, so the mouse is always on
+         * its edge), as strongly as `options.pull` (0 to 0.9; default the graph's `lensPull`; 0
+         * shows the plain fitted graph). Nothing holds the fit meanwhile, not even a hover, so the
+         * whole graph stays fitted to the canvas, and links near the mouse aren't pulled in.
+         */
+        lensOutside: function (options) {
+          if (!options) {
+            lensOutside = null;
+          } else {
+            var bw = Array.isArray(options.box) ? options.box[0] : options.box;
+            var bh = Array.isArray(options.box) ? options.box[1] : options.box;
+            lensOutside = {
+              box: bw > 0 && bh > 0 ? [bw / 2, bh / 2] : null,
+              pull: clamp(numberOr(options.pull, lensPull), 0, 0.9),
+            };
+          }
+          cachedTargetFit = null;
+          aimLens();
+          dirty = true;
+        },
+        /** Turns the director's `stableFit` on or off. */
+        setStableFit: function (on) {
+          stableFit = !!on;
+          cachedTargetFit = null;
           dirty = true;
         },
         /** Pins node `id`'s label on (true, or an amount from 0 to 1) or lets it go (false). */
@@ -1688,13 +1850,17 @@ import {
           // The director hears about hovers first, so the nodes it reveals in response come into
           // play this frame.
           notifyHovers();
-          applyReveals();
-          if (stepReveal(dt)) dirty = true;
-          followMouse(dt);
         }
         if (stepView(dt)) {
           dirty = true;
           pullStale = true;
+        }
+        // After the lens has moved, so revealed and followed nodes are placed through the lens they
+        // are drawn with.
+        if (director) {
+          applyReveals();
+          if (stepReveal(dt)) dirty = true;
+          followMouse(dt);
         }
         // While hovering or dragging, the rest of the graph and then the hovered group ease to a
         // stop; each drag move restarts the clock. Once both have, the physics isn't stepped at
@@ -1754,7 +1920,9 @@ import {
           // Nodes still fading in after being revealed are drawn (and hit) only as far as they are.
           for (var rv = 0; rv < renderNodes.length; rv++) {
             var revealed = renderNodes[rv].reveal;
-            if (revealed < 1) renderNodes[rv].screen.visibility *= smoothstep(0, 1, revealed);
+            if (revealed >= 1) continue;
+            renderNodes[rv].screen.visibility *= smoothstep(0, 1, revealed);
+            if (renderNodes[rv].revealPop) renderNodes[rv].screen.scale *= popScale(revealed);
           }
           // Nodes and the lens move under a resting mouse too, so check what it is over now. The
           // scroll lens's mouse rests at the centre, with the graph dragged and flung beneath it.

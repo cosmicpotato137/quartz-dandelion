@@ -108,7 +108,11 @@ describe("GraphExternalLinks emitter", () => {
       );
 
       const file = path.join(output, "static", "graphExternalLinks.json");
-      expect(written).toEqual([file, path.join(output, "static", "graphLinkImages.json")]);
+      expect(written).toEqual([
+        path.join(output, "static", "graphConfig.json"),
+        file,
+        path.join(output, "static", "graphLinkImages.json"),
+      ]);
       expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
         index: [{ url: "https://example.com", text: "Example" }],
       });
@@ -117,13 +121,29 @@ describe("GraphExternalLinks emitter", () => {
     }
   });
 
-  it("writes nothing when both graphs hide external links and link images", async () => {
-    const plugin = GraphExternalLinks({
-      localGraph: { showExternalLinks: false, showLinkImages: false },
-      globalGraph: { showExternalLinks: false, showLinkImages: false },
-    });
-    const ctx = { argv: { output: "/nonexistent" } } as unknown as BuildCtx;
-
-    expect(await plugin.emit(ctx, [], { css: [], js: [], additionalHead: [] })).toEqual([]);
+  it("writes only the graph settings when both graphs hide external links and link images", async () => {
+    const output = await mkdtemp(path.join(os.tmpdir(), "graph-config-"));
+    try {
+      const plugin = GraphExternalLinks({
+        localGraph: { showExternalLinks: false, showLinkImages: false },
+        globalGraph: {
+          showExternalLinks: false,
+          showLinkImages: false,
+          display: { lensMagnification: 4 },
+          forces: { repelForce: 20 },
+        },
+      });
+      const ctx = { argv: { output } } as unknown as BuildCtx;
+      const file = path.join(output, "static", "graphConfig.json");
+      expect(await plugin.emit(ctx, [], { css: [], js: [], additionalHead: [] })).toEqual([file]);
+      // The settings as the Graph component draws with them: the options over the defaults.
+      const configs = JSON.parse(await readFile(file, "utf8"));
+      expect(configs.localGraph).toMatchObject({ depth: 1, showExternalLinks: false });
+      expect(configs.globalGraph).toMatchObject({ depth: -1, showLinkImages: false });
+      expect(configs.globalGraph.display).toMatchObject({ lensMagnification: 4, organic: true });
+      expect(configs.globalGraph.forces).toMatchObject({ repelForce: 20, linkDistance: 250 });
+    } finally {
+      await rm(output, { recursive: true, force: true });
+    }
   });
 });

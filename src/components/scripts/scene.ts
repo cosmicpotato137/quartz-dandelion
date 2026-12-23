@@ -57,7 +57,7 @@ export const ARROW_STRIDE = 9;
  * (-1 for a node without an image).
  */
 export const NODE_STRIDE = 14;
-/** top-left (2), size (2), uv rect (4), alpha. */
+/** top-left (2), size (2), uv rect (4), alpha (negative: not cut off by the label clip). */
 export const LABEL_STRIDE = 9;
 
 export const SHAPE_DISC = 0;
@@ -139,8 +139,8 @@ export interface RenderNode {
   imageLayer?: number | null;
   /**
    * How far the node's label is pinned on, 0 to 1: a pinned label is drawn at least its plain
-   * size, whatever the lens, the hover and the label opacity say, faded only with the node itself.
-   * Left out, nothing is pinned.
+   * size, whatever the lens, the hover and the label opacity say, faded only with the node itself,
+   * and never cut off by the label clip circle. Left out, nothing is pinned.
    */
   labelPin?: number;
   /** True for the hovered node and its neighbours. */
@@ -777,7 +777,7 @@ function pushNodeLabel(
   if (alpha <= HIDDEN) return;
   const grow = Math.max(lit, pin);
   const scale = grow > 0 ? lerp(plainScale, Math.max(plainScale, 1), grow) : plainScale;
-  pushLabel(scene, n, scale, alpha, bounds);
+  pushLabel(scene, n, scale, alpha, bounds, pin > HIDDEN);
 }
 
 function pushLabel(
@@ -786,6 +786,7 @@ function pushLabel(
   scale: number,
   alpha: number,
   bounds: SceneInput["bounds"],
+  unclipped = false,
 ) {
   const rect = n.label;
   if (!rect || rect.w <= 0) return;
@@ -804,7 +805,7 @@ function pushLabel(
   }
   // Skip a label placed wholly outside the clip circle: the renderer would cut all of it off.
   const [cx, cy, cr] = scene.labelClip;
-  if (cr > 0 && distanceOutside(cx, cy, x, y, x + w, y + h) >= cr) return;
+  if (!unclipped && cr > 0 && distanceOutside(cx, cy, x, y, x + w, y + h) >= cr) return;
   const o = scene.labels.alloc();
   const d = scene.labels.data;
   d[o] = x;
@@ -815,5 +816,5 @@ function pushLabel(
   d[o + 5] = rect.v0;
   d[o + 6] = rect.u1;
   d[o + 7] = rect.v1;
-  d[o + 8] = alpha;
+  d[o + 8] = unclipped ? -alpha : alpha;
 }

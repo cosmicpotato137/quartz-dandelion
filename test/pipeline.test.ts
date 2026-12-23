@@ -446,14 +446,20 @@ describe("buildScene", () => {
     a.labelPin = 1;
     const pinned = buildScene(input);
     expect(pinned.labels.count).toBe(1);
-    // Fully opaque, and at least its plain size (12px high), though the node is drawn small.
-    expect(pinned.labels.data[8]).toBe(1);
+    // Fully opaque (negative: the clip doesn't cut it off), and at least its plain size (12px
+    // high), though the node is drawn small.
+    expect(pinned.labels.data[8]).toBe(-1);
     expect(pinned.labels.data[3]).toBe(12);
+    // Not even a clip circle far away from it hides it.
+    input.labelClip = { x: 500, y: 500, radius: 50 };
+    const clipped = buildScene(input);
+    expect(clipped.labels.count).toBe(1);
+    expect(clipped.labels.data[8]).toBe(-1);
     // It fades with the node itself, and with the pin.
     a.screen.visibility = 0.5;
-    expect(buildScene(input).labels.data[8]).toBe(0.5);
+    expect(buildScene(input).labels.data[8]).toBe(-0.5);
     a.labelPin = 0.5;
-    expect(buildScene(input).labels.data[8]).toBe(0.25);
+    expect(buildScene(input).labels.data[8]).toBe(-0.25);
     a.screen.visibility = 0;
     expect(buildScene(input).labels.count).toBe(0);
   });

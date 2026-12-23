@@ -8,7 +8,7 @@ import type {
   QuartzEmitterPlugin,
 } from "@quartz-community/types";
 import { joinSegments, simplifySlug } from "@quartz-community/utils";
-import type { GraphOptions } from "./components/Graph";
+import { resolveGraphOptions, type GraphOptions } from "./components/Graph";
 
 /** Where the emitter writes the external links, relative to the output directory. */
 export const externalLinksSlug = "static/graphExternalLinks";
@@ -22,6 +22,13 @@ export interface ExternalLink {
 
 /** External links of each page, keyed by full slug. Pages without any are left out. */
 export type ExternalLinksIndex = Record<string, ExternalLink[]>;
+
+/**
+ * Where the emitter writes the local and global graph settings (as the Graph component draws them
+ * with), relative to the output directory: graphs drawn through the scripting API can start from
+ * them, so they look and behave exactly like the site's own.
+ */
+export const graphConfigSlug = "static/graphConfig";
 
 /** Where the emitter writes the link images, relative to the output directory. */
 export const linkImagesSlug = "static/graphLinkImages";
@@ -188,8 +195,9 @@ export function buildExternalLinksIndex(content: ProcessedContent[]): ExternalLi
 }
 
 /**
- * Writes `static/graphExternalLinks.json` so the graph can draw a node for each external link, and
- * `static/graphLinkImages.json` so it can draw a linked image as the node the link points to.
+ * Writes `static/graphExternalLinks.json` so the graph can draw a node for each external link,
+ * `static/graphLinkImages.json` so it can draw a linked image as the node the link points to, and
+ * `static/graphConfig.json`, the graph settings, for graphs drawn through the scripting API.
  * Quartz's link crawler only records internal links and not what is inside them, so the graph
  * collects these itself.
  */
@@ -206,7 +214,7 @@ export const GraphExternalLinks: QuartzEmitterPlugin<Partial<GraphOptions>> = (o
   }
 
   const emitAll = async (ctx: BuildCtx, content: ProcessedContent[]): Promise<FilePath[]> => {
-    const written: FilePath[] = [];
+    const written: FilePath[] = [await write(ctx, graphConfigSlug, resolveGraphOptions(opts))];
     if (externalEnabled) {
       written.push(await write(ctx, externalLinksSlug, buildExternalLinksIndex(content)));
     }

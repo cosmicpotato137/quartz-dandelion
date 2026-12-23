@@ -505,6 +505,7 @@ on `document` then.
 // `container`: an element with a fixed size, with the graph options (as for `localGraph`) in `data-cfg`.
 // `slug`: the simplified slug drawn as the current page. Resolves to a function that removes the graph again.
 const cleanup = await window.quartzGraph.render(container, "intro/hi", {
+  baseConfig: "global", // start from the site's global (or "local") graph settings, under the container's
   initial: ["intro/hi"], // node IDs (simplified slugs) shown at first; leave out to show every node
   revealFade: 600, // ms a revealed node takes to fade in
   stableFit: true, // keep the canvas-sized box round the origin in view, so a small graph isn't zoomed in on
@@ -512,9 +513,19 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
   onHover: (id) => {}, // the hovered node changed (null: none); called at the start of a frame
   attach: (graph) => {
     // Called once, before the first frame.
-    graph.follow("intro/hi", 90); // draw a node towards the mouse, up to 90 screen px/s; follow(null) stops
-    graph.pinLabel("intro/hi", true); // always show a node's label (within lensLabelRadius)
+    // Draw a node towards the mouse, up to 90 screen px/s, never drawn outside a 200px box at the centre;
+    // follow(null) stops.
+    graph.follow("intro/hi", 90, 200);
+    // Have the lens behave as if the mouse were outside the canvas: it pulls the graph towards the mouse (by
+    // how far the mouse is outside `box`, a size in px at the centre; default the canvas) as strongly as
+    // `pull` (default lensPull; 0: the plain fitted graph), and the fit isn't held while a node is hovered.
+    graph.lensOutside({ box: 200 });
+    graph.lensOutside(false); // as usual again
+    graph.pinLabel("intro/hi", true); // always show a node's label, even outside lensLabelRadius
     graph.reveal(["about", "notes"], { about: "intro/hi" }); // fade nodes in, each budding off its parent
+    graph.reveal(["next"], "intro/hi", { fade: 250, pop: true }); // pop in: grow past full size, flung out
+    graph.reveal(["more"], "intro/hi", { pop: true, centre: true }); // pop in at the middle of the canvas
+    graph.setStableFit(false); // fit the graph as the local and global graphs do
     graph.nodes(); // every node: { id, text, tag, external }
     graph.links(); // every link: [source, target]
     graph.isRevealed("about");
@@ -524,7 +535,9 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
 });
 ```
 
-The caller owns the container: the graph doesn't redraw it on navigation, a theme change or a resize. Without a
+`baseConfig` reads `static/graphConfig.json`, which the plugin's emitter writes: the local and global graph settings
+exactly as the Graph component uses them. The caller owns the container: the graph doesn't redraw it on navigation, a
+theme change or a resize. Without a
 director the local and global graphs behave exactly as before.
 
 ## Development

@@ -395,8 +395,9 @@ uniform vec3 u_color;
 uniform vec4 u_clip;  // centre x, y, radius, feather (CSS pixels); radius 0 cuts nothing
 out vec4 outColor;
 void main() {
-  float a = texture(u_atlas, v_uv).a * v_alpha;
-  if (u_clip.z > 0.0) {
+  // A negative alpha marks a label the clip doesn't cut off (a pinned one).
+  float a = texture(u_atlas, v_uv).a * abs(v_alpha);
+  if (u_clip.z > 0.0 && v_alpha > 0.0) {
     // No text past the label radius: fade out over the feather band just inside it.
     a *= 1.0 - smoothstep(u_clip.z - u_clip.w, u_clip.z, distance(v_pos, u_clip.xy));
   }

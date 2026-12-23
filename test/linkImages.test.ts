@@ -152,7 +152,8 @@ describe("GraphExternalLinks emitter, link images", () => {
         { css: [], js: [], additionalHead: [] },
       );
       const file = path.join(output, "static", "graphLinkImages.json");
-      expect(written).toEqual([file]);
+      // Besides the graph settings, which are always written.
+      expect(written).toEqual([path.join(output, "static", "graphConfig.json"), file]);
       expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ b: "b.png" });
     } finally {
       await rm(output, { recursive: true, force: true });

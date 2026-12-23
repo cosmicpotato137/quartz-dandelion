@@ -17,8 +17,9 @@ type ExternalLinksIndex = Record<string, ExternalLink[]>;
  */
 type LinkImagesIndex = Record<string, string>;
 /**
- * Writes `static/graphExternalLinks.json` so the graph can draw a node for each external link, and
- * `static/graphLinkImages.json` so it can draw a linked image as the node the link points to.
+ * Writes `static/graphExternalLinks.json` so the graph can draw a node for each external link,
+ * `static/graphLinkImages.json` so it can draw a linked image as the node the link points to, and
+ * `static/graphConfig.json`, the graph settings, for graphs drawn through the scripting API.
  * Quartz's link crawler only records internal links and not what is inside them, so the graph
  * collects these itself.
  */

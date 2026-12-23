@@ -159,10 +159,20 @@ export function sizeStyle(config: Pick<D3Config, "width" | "height">): string | 
   return declarations.length > 0 ? declarations.join("; ") : undefined;
 }
 
+/** The local and global graph settings the plugin's options make, over the defaults. */
+export function resolveGraphOptions(userOpts?: Partial<GraphOptions>): {
+  localGraph: D3Config;
+  globalGraph: D3Config;
+} {
+  return {
+    localGraph: mergeGraphConfig(defaultOptions.localGraph, userOpts?.localGraph),
+    globalGraph: mergeGraphConfig(defaultOptions.globalGraph, userOpts?.globalGraph),
+  };
+}
+
 export default ((userOpts?: Partial<GraphOptions>) => {
   const Graph: QuartzComponent = ({ displayClass, cfg }: QuartzComponentProps) => {
-    const localGraph = mergeGraphConfig(defaultOptions.localGraph, userOpts?.localGraph);
-    const globalGraph = mergeGraphConfig(defaultOptions.globalGraph, userOpts?.globalGraph);
+    const { localGraph, globalGraph } = resolveGraphOptions(userOpts);
 
     return (
       <div class={classNames(displayClass, "graph")}>
