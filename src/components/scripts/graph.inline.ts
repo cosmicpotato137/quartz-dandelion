@@ -13,9 +13,9 @@ import {
   buildGraphModel,
   createSimulation,
   pulledLinkDistance,
+  planRings,
   ringSlots,
   settleFactor,
-  spreadRadii,
 } from "./layout";
 import { clamp, lerp, smoothstep } from "./math";
 import {
@@ -315,7 +315,8 @@ import {
       // and drag, which always works.
       var enableDrag = config.drag;
       // Hover effects (highlight, pinning, regrouped physics, link pull, shift against the mouse).
-      // Off, only a press or drag highlights a node's neighbourhood, and only while it is held.
+      // Off, pointing at a node, pressing it or scrolling it under the lens centre highlights
+      // nothing: only a mouse dragging a node (`drag`) or a selecting tap (tapAction "select") does.
       var enableHover = config.hover !== false;
       // Scroll lens (touch screens): what a tap on a node does. "open" (the default) opens it.
       // "select" brings it into the lens and highlights it, and a second tap on it opens it; a tap on
@@ -599,8 +600,8 @@ import {
         return isInPlay(n.sim.id);
       });
       // Nodes that a link with an image inside points to are drawn as plain nodes until their image
-      // loads; then each shows its image, covering its disc (or an external link's diamond) inside
-      // a ring of its colour, with no label. Each image gets its own layer of the renderer's image
+      // loads; then each shows its image in its disc (or an external link's diamond), inside a ring
+      // of its colour, with no label: a logo fitted whole inside the shape, a photo covering it. Each image gets its own layer of the renderer's image
       // array, drawn once when it loads and uploaded at most once a frame; an image that fails
       // leaves its node as it was. Beyond the layers the GPU has, nodes stay plain.
       var imageNodes = allRenderNodes
@@ -625,7 +626,10 @@ import {
       imageNodes.forEach(function (n, index) {
         loadImage(imageUrl(n.sim.image)).then(function (image) {
           if (stopAnimation || !image) return;
-          var layer = renderImageLayer(image, imageSize);
+          var layer = renderImageLayer(image, imageSize, {
+            shape: n.shape === SHAPE_DIAMOND ? "diamond" : "disc",
+            ring: IMAGE_RING,
+          });
           if (!layer) return;
           imageLayers[index] = layer;
           imagesStale = true;
@@ -803,8 +807,10 @@ import {
             scrollFocus = [fx, fy];
           }
           // The scale follows the fit even while hovering, since the lens never leaves the centre
-          // for it to zoom away from. The centre tracks the focus exactly, so dragging never lags.
-          var ks = lerp(fit.k, targetFit().k, ease);
+          // for it to zoom away from, but not while neighbours are spread: their rings, sized in
+          // layout pixels, would zoom the graph out and themselves further apart without end. The
+          // centre tracks the focus exactly, so dragging never lags.
+          var ks = spread ? fit.k : lerp(fit.k, targetFit().k, ease);
           var f = scrollFocus || defaultScrollFocus();
           moved = setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1]);
         } else if (dragged || (hoveredNodeId !== null && !lensOutside)) {
@@ -905,15 +911,16 @@ import {
       var dragged = null;
       // Scroll lens: the centre of the canvas works as a mouse resting there, hovering whatever the
       // graph brings under it, from the first touch on (a resting mouse doesn't start a hover
-      // either). With hover off, only while a finger is down. Never with tapAction "select", where
-      // only a tap highlights a node.
+      // either). Never with hover off, nor with tapAction "select", where only a tap highlights a
+      // node.
       var centreHover = false;
       // The node syncPhysics last pinned.
       var pinned = null;
       // The hovered node and its direct neighbours, from applyHover; empty when nothing is hovered.
       var activeIds = new Set();
       // Scroll lens: how the hovered node's neighbours are spread round it: each one's place
-      // (ringSlots) and the rings' radii in layout pixels, and in world units as the fit is now.
+      // (ringSlots) and the rings' radii in layout pixels, and in world units as the fit is now
+      // (the fit's scale is held while they are spread).
       // Null when nothing is hovered or the neighbours are left to the physics.
       var spread = null;
       // Where the mouse last was over the canvas, in canvas pixels; null once it leaves.
@@ -1107,12 +1114,13 @@ import {
             syncPhysics();
             warm(0.3);
           }
-          updateHoverInfo(hit ? hit.sim.id : null);
+          // With hover off, a press highlights nothing, unless it starts dragging the node.
+          if (enableHover || dragged) updateHoverInfo(hit ? hit.sim.id : null);
         } else {
-          // Scroll lens: a touch lets go of where a tap was taking the view, and (unless taps
-          // select) wakes the hover at the centre.
+          // Scroll lens: a touch lets go of where a tap was taking the view, and (with hover on,
+          // unless taps select) wakes the hover at the centre.
           panTarget = null;
-          if (!tapSelects) centreHover = true;
+          if (enableHover && !tapSelects) centreHover = true;
           dirty = true;
         }
       }
@@ -1202,11 +1210,10 @@ import {
             openNode(hit.sim);
           }
         }
-        if (lensMode === "scroll") {
-          // The centre keeps its hover after the finger lifts, unless hover is off. A selection
-          // stays until the next tap.
-          if (!enableHover && !tapSelects) updateHoverInfo(null);
-        } else if (event.pointerType === "touch" || !enableHover) {
+        // The scroll lens's centre keeps its hover after the finger lifts, and a selection stays
+        // until the next tap. A finger on the focus lens, or a node dragged with hover off, lets
+        // go of its highlight.
+        if (lensMode !== "scroll" && (event.pointerType === "touch" || !enableHover)) {
           updateHoverInfo(null);
         }
         // Without hover, a mouse still resting on a node keeps the pointer cursor.
@@ -1301,18 +1308,21 @@ import {
         labelClip: labelClip,
         labelOpacity: 0,
         hoverAmount: 0,
+        // The scroll lens's spread puts neighbours out of sight on purpose (see spreadFor): their
+        // labels go with them, rather than crowding the rim.
+        fadeHiddenLabels: lensMode === "scroll" && lensSpread > 0,
       };
 
       // Keeps the hovered neighbourhood where the lens draws it at least its plain size (keepBox
       // around the lens centre, in world space), so hovering a node near the edge swings its
       // neighbours round to the open side instead of squeezing them against the rim. A spread on
-      // the scroll lens widens the box to take in its rings.
+      // the scroll lens places every neighbour itself, some of them out of sight, so it has none.
       function updateKeepBox() {
-        if (hoveredNodeId === null || !(fit.k > 0)) {
+        if (hoveredNodeId === null || spread || !(fit.k > 0)) {
           simulation.focusBounds(null);
           return;
         }
-        var b = keepBox(lens, spread ? Math.max(keepFraction, spread.keep) : keepFraction);
+        var b = keepBox(lens, keepFraction);
         simulation.focusBounds([
           (b[0] - fit.x) / fit.k,
           (b[1] - fit.y) / fit.k,
@@ -1338,38 +1348,75 @@ import {
         return Math.hypot(u[0] - lens.cx, u[1] - lens.cy);
       }
 
-      // Scroll lens: spreads the hovered node's neighbours evenly round it, `lensSpread` pixels
-      // apart on screen, so a crowded node's links can each be followed and its neighbours tapped.
-      // The rings stay clear of the node, drawn magnified at the centre, and reach no further
-      // than where the lens still draws the neighbours without fading them, unless the node
-      // leaves less than a gap of room. Null if there is nothing to spread. Part of the hover: with
-      // hover off, a quick press would only shuffle the neighbours and let them go again.
+      // Scroll lens: how much the lens scales a node `d` layout pixels from the centre, along the
+      // canvas's shorter side.
+      function lensScaleAt(d) {
+        return width <= height
+          ? project(lens, lens.cx + d, lens.cy).scale
+          : project(lens, lens.cx, lens.cy + d).scale;
+      }
+
+      // Scroll lens: spreads the hovered (or selected) node's neighbours round it, so a busy node's
+      // links can each be followed and its neighbours tapped. The node sits at the lens centre, and
+      // its neighbours go on rings round it (planRings), in the order they already sit. As many as
+      // fit with `lensSpread` pixels clear between them on screen go on the first ring, clear of
+      // the magnified node and no further out than the lens still draws them in full. The rest go
+      // on rings further out, out of sight until scrolled to, `lensSpread` pixels apart wherever
+      // they are brought into the lens centre. Null if there is nothing to spread.
       function spreadFor(hovered) {
-        if (lensMode !== "scroll" || !enableHover || !(lensSpread > 0) || !hovered) return null;
+        if (lensMode !== "scroll" || !(lensSpread > 0) || !hovered) return null;
         var neighbours = [];
+        var biggest = 0;
         activeIds.forEach(function (id) {
           var n = renderById.get(id);
-          if (n && id !== hovered.sim.id) neighbours.push(n.sim);
+          if (n && id !== hovered.sim.id) {
+            neighbours.push(n.sim);
+            biggest = Math.max(biggest, n.sim.radius);
+          }
         });
-        var inner = hovered.sim.radius * magnification * layoutNodeScale(fit.k) + 0.75 * lensSpread;
-        var shown =
+        if (neighbours.length === 0) return null;
+        var base = layoutNodeScale(fit.k);
+        // The biggest neighbour's radius and the node's, in layout pixels before the lens.
+        var nr = biggest * base;
+        var hubEdge = hovered.sim.radius * base * magnification;
+        // Three quarters of a gap clear of the magnified node, on screen.
+        var clear = screenToLayoutRadius(hubEdge + 0.75 * lensSpread);
+        var inner = screenToLayoutRadius(hubEdge + 0.75 * lensSpread + nr * lensScaleAt(clear));
+        var reach = lensReachShort();
+        var shownFraction =
           lensEffect.hideScale > 0 ? focusKeepFraction(magnification, lensEffect.hideScale) : 0.9;
-        var outer = Math.max(
-          layoutToScreenRadius(0.95 * Math.max(keepFraction, shown) * lensReachShort()),
-          inner + lensSpread,
-        );
-        var radii = spreadRadii(neighbours.length, lensSpread, inner, outer);
-        if (radii.length === 0) return null;
-        var layoutRadii = radii.map(screenToLayoutRadius);
+        var rings = planRings(neighbours.length, {
+          inner: inner,
+          shown: 0.95 * Math.max(keepFraction, shownFraction) * reach,
+          // Where the lens has shrunk them out of sight (see `visibility` in lens.ts), even towards
+          // the corners, where the margin is furthest away.
+          hidden:
+            lensEffect.hideScale > 0
+              ? focusKeepFraction(magnification, (2 / 3) * lensEffect.hideScale) * lensReachLong()
+              : 0,
+          // At the lens centre, positions and sizes are both magnified, so this leaves a gap.
+          spacing: lensSpread / magnification + 2 * nr,
+          fits: function (r) {
+            var room = lensSpread + 2 * nr * lensScaleAt(r);
+            return (2 * Math.PI * layoutToScreenRadius(r)) / room;
+          },
+        });
+        if (rings.length === 0) return null;
         return {
           hub: hovered.sim,
-          slots: ringSlots(hovered.sim, neighbours, radii.length),
-          radii: layoutRadii,
-          world: radii.map(function () {
+          slots: ringSlots(
+            hovered.sim,
+            neighbours,
+            rings.map(function (ring) {
+              return ring.count;
+            }),
+          ),
+          radii: rings.map(function (ring) {
+            return ring.radius;
+          }),
+          world: rings.map(function () {
             return 0;
           }),
-          // The keep box has to reach round the outer ring, or it would push it back in.
-          keep: Math.min(1, (1.05 * layoutRadii[0]) / lensReachShort()),
         };
       }
 
@@ -1379,6 +1426,12 @@ import {
           Math.min(width, height) / 2 - Math.min(lensInset, width / 2, height / 2),
           1,
         );
+      }
+
+      // Layout pixels from the centre to a corner of the inset margin, the furthest it reaches.
+      function lensReachLong() {
+        var inset = Math.min(lensInset, width / 2, height / 2);
+        return Math.max(Math.hypot(width / 2 - inset, height / 2 - inset), 1);
       }
 
       // Hands the spread to the physics in world units, as the fit is now.
@@ -1928,7 +1981,7 @@ import {
           // scroll lens's mouse rests at the centre, with the graph dragged and flung beneath it.
           // A followed node reaching the mouse is hovered without the mouse moving.
           if (lensMode === "scroll") {
-            if (centreHover && (enableHover || pointer)) updateHoverInfo(centreHoverId());
+            if (centreHover) updateHoverInfo(centreHoverId());
           } else if (
             (hoveredNodeId !== null || (followMoved && enableHover)) &&
             mousePoint &&

@@ -89,10 +89,11 @@ export interface GraphDisplayOptions {
    */
   lensTransition: number;
   /**
-   * Scroll lens: the least gap, in pixels on screen, between the neighbours of the node in the
-   * lens. They are spread evenly round it, in their own order, in one ring as small as the gap
-   * allows, or in two staggered rings when one would crowd them. 0 leaves them to the physics,
-   * as does turning hover off.
+   * Scroll lens: the least gap, in pixels on screen, between the neighbours of the highlighted
+   * node, spread round it in their own order. As many as fit go on one ring, as small as the gap
+   * allows, within the part of the lens that draws them in full; the rest go on rings further
+   * out, out of sight until scrolled to, the gap apart wherever they are brought into the lens
+   * centre. 0 leaves them to the physics.
    */
   lensSpread: number;
   /**

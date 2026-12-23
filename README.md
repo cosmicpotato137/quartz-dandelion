@@ -90,7 +90,7 @@ interface D3Config {
   showExternalLinks: boolean;
   /** Draw a node as the image inside a link that points to it, with no label (default true) */
   showLinkImages?: boolean;
-  /** Hover effects: highlight, pinning, regrouped physics and the shift against the mouse (default true) */
+  /** Hover effects: highlight, pinning, regrouped physics and the shift against the mouse (default true). Off, pressing or scrolling over a node doesn't highlight it either */
   hover?: boolean;
   /** Dim non-hovered nodes on hover */
   focusOnHover?: boolean;
@@ -274,14 +274,16 @@ off every highlighted link ends the hover, which releases the pin and joins the 
     wherever it is; tapping empty space does nothing, and a tap never moves the graph. From the first touch on, the
     centre hovers like a resting mouse: whatever node the graph brings under it is highlighted, pinned and gathers its
     neighbours, and scrolling along a highlighted link hands the hover to the neighbour at its end. With
-    `hover: false`, the node at the centre is only highlighted while a finger is down.
+    `hover: false`, nothing is highlighted, even while a finger is down.
   - **`"select"`** (the global graph's default) - the first tap on a node highlights it and eases it into the lens,
     where it stays until the next touch; tapping it again opens it. Tapping another node selects that one instead, and
     tapping empty space clears the highlight and brings that spot in. Only a tap highlights a node: scrolling doesn't
     highlight what passes under the centre, and the selection stays put while you scroll.
 
-  The highlighted node's neighbours are spread evenly round it, at least `lensSpread` pixels apart, so a busy node's
-  links can each be followed and its neighbours tapped. With `hover: false` they aren't spread.
+  The highlighted node's neighbours are spread out round it, with at least `lensSpread` pixels between them, so a busy
+  node's links can each be followed and its neighbours tapped. As many as fit go on a ring round the node, inside the
+  part of the lens that draws them in full; the rest go on rings further out, out of sight until you scroll towards
+  them, spaced so they stand apart wherever you scroll to. A link to each one shows the way.
 
 `lens: "auto"` picks `scroll` when the main pointer is coarse (a touch screen) and `focus` otherwise. The global graph
 opens as a square, so the lens has as much room in every direction.
@@ -303,16 +305,17 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensLabelRadius`    | `160`    | No text is drawn more than this many pixels from the lens centre, ever: labels fade out as their node nears the edge of that circle, and any text crossing it is cut off. This holds while hovering and with the mouse away from the graph too (the circle stays where the lens last was). 0 shows every label.                                                                                                                                                                                                                 |
 | `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a selecting tap on the `scroll` lens (`tapAction: "select"`) brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                        |
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                    |
-| `lensSpread`         | `44`     | `scroll` only. While a node is hovered, its neighbours are spread evenly round it in the order they already sit, at least this many pixels apart on screen: in one ring as close as that allows (but clear of the node), or in two staggered rings when one would crowd them. The rings reach no further than where the lens still draws nodes without fading them (see `lensHideScale`), unless the node itself is too big to leave a gap of room. Needs hover. 0 leaves the neighbours to the physics.                        |
+| `lensSpread`         | `44`     | `scroll` only. The least gap, in pixels on screen, between the neighbours of the highlighted node, spread out round it in the order they already sit. As many as fit that far apart go on one ring, as close as that allows but clear of the node, and no further out than where the lens still draws nodes in full (see `lensHideScale`). The rest go on rings further out, out of sight until scrolled to, the same gap apart wherever they are brought into the centre of the lens. 0 leaves the neighbours to the physics.  |
 
 ### Tuning hover
 
 Set `hover: false` on `localGraph` or `globalGraph` to turn hover off for that graph. A mouse resting on a node then
 only shows the pointer cursor: nothing is highlighted or dimmed, no node is pinned, the physics isn't split into
 groups, links aren't pulled in harder and nothing shifts against the mouse. Clicking still opens the page, and the lens
-works as usual. Pressing or dragging a node still highlights its neighbourhood while the button is held, as it does on
-a touch screen, and lets go on release. With hover off, `hoverLinkSlack` and `hoverShift` do nothing; the hold and
-fade settings still time how a pressed or dragged node settles.
+works as usual. Pressing a node doesn't highlight it either, nor does scrolling it under the centre of the `scroll`
+lens. Only two things still do: dragging a node with the mouse (with `drag: true`), while it is held, and a tap with
+`tapAction: "select"`. With hover off, `hoverLinkSlack` and `hoverShift` do nothing; the hold and fade settings still
+time how a dragged node settles.
 
 ```yaml title="quartz.config.yaml"
 plugins:
@@ -394,11 +397,14 @@ A link with an image inside it turns the node it points to into that image. Both
 [![[logo.png]]](https://example.com)
 ```
 
-- The node keeps its shape, a circle for a page or a diamond for an external link, and the image covers it, centred, in
-  a ring of the node's usual colour (`--secondary` for the current page and external links, `--tertiary` for visited
-  pages, `--gray` otherwise). It has **no label**.
-- The image is cropped to the centred square of its visible part: a transparent margin round the picture is trimmed
-  first, so a logo with padding still fills its node and sits in the middle of it.
+- The node keeps its shape, a circle for a page or a diamond for an external link, and shows the image inside a ring
+  of the node's usual colour (`--secondary` for the current page and external links, `--tertiary` for visited pages,
+  `--gray` otherwise). It has **no label**.
+- A picture with a transparent background, such as a logo, is shown whole: centred on its visible part and made as big
+  as fits inside the ring, so its transparent margin is ignored and nothing is cut off by the circle or diamond. An
+  opaque picture, such as a photo, covers the node instead, cropped to its centred square.
+- An SVG keeps its own shape. One with only a `viewBox` (no `width` and `height`) is given the size of its `viewBox`
+  before it is drawn, since browsers otherwise pick a size for it (often 300 x 150) and can stretch it to that.
 - Image nodes are `display.imageSize` times (2 by default) the size of a plain node with the same links, so the
   image can be made out.
 - When several links give one node an image, the first one found is used. The image belongs to the node, so it shows
@@ -488,8 +494,8 @@ Quartz's link crawler only records links between pages, so this plugin is also a
 external links and writes them to `/static/graphExternalLinks.json`, which the graph fetches when external link nodes are
 shown. The file isn't written when both graphs set `showExternalLinks: false`. It also writes
 `/static/graphLinkImages.json`, the image of each node a link with an image inside points to, unless both graphs set
-`showLinkImages: false`. The images are loaded in the browser, each cropped into a square layer of a texture array
-(`images.ts`) with its own mipmaps, which the node shader samples.
+`showLinkImages: false`. The images are fetched in the browser (an SVG is given its own size first), each drawn into a
+square layer of a texture array (`images.ts`) with its own mipmaps, which the node shader samples.
 
 > [!info]
 > Graph View requires the `ContentIndex` emitter plugin to be present in your Quartz configuration.

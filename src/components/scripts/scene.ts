@@ -523,6 +523,12 @@ export interface SceneInput {
    * `hoveredId` is set, 0 otherwise.
    */
   hoverAmount?: number;
+  /**
+   * Fade a highlighted node's label as far as the lens hides the node, as a plain label is.
+   * Otherwise the labels of the hovered neighbourhood show even where the lens hides their nodes.
+   * For the scroll lens's spread, which puts neighbours out of sight until they are scrolled to.
+   */
+  fadeHiddenLabels?: boolean;
 }
 
 export function buildScene(input: SceneInput, scene: Scene = createScene()): Scene {
@@ -713,10 +719,11 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   const labelOpacity = clamp(input.labelOpacity ?? 1, 0, 1);
   if (labelOpacity <= HIDDEN && !nodes.some((n) => (n.labelPin ?? 0) > HIDDEN)) return scene;
 
+  const fadeHidden = input.fadeHiddenLabels === true;
   for (const n of nodes) {
-    if (n !== hovered) pushNodeLabel(scene, n, opts, hover, labelOpacity, input.bounds);
+    if (n !== hovered) pushNodeLabel(scene, n, opts, hover, labelOpacity, input.bounds, fadeHidden);
   }
-  if (hovered) pushNodeLabel(scene, hovered, opts, hover, labelOpacity, input.bounds);
+  if (hovered) pushNodeLabel(scene, hovered, opts, hover, labelOpacity, input.bounds, fadeHidden);
 
   return scene;
 }
@@ -749,7 +756,8 @@ function hasImage(n: RenderNode): boolean {
  * Node `n`'s label, crossfaded by how far it is highlighted between its plain look and its look
  * in a hovered neighbourhood. Plain, it fades in as the lens makes its node bigger and out away
  * from the lens centre, and out altogether as far as the graph is hovered (`hover`). Highlighted,
- * it is at least its plain size and faded only by the label radius, whatever the lens is doing.
+ * it is at least its plain size and faded only by the label radius, whatever the lens is doing
+ * (unless `fadeHidden`: then also as far as the lens hides its node).
  * Either way it is faded by `opacity`. A pinned label (`labelPin`) is shown regardless, as far as
  * it is pinned and its node is visible.
  */
@@ -760,6 +768,7 @@ function pushNodeLabel(
   hover: number,
   opacity: number,
   bounds: SceneInput["bounds"],
+  fadeHidden = false,
 ) {
   // A node drawn as an image is its own label.
   if (hasImage(n)) return;
@@ -771,7 +780,7 @@ function pushNodeLabel(
       ? textAlpha(n.screen.scale, opts.textFadeThreshold) * n.screen.visibility * (1 - hover)
       : 0;
   const alpha = Math.max(
-    n.screen.labelRange * opacity * lerp(plainAlpha, 1, lit),
+    n.screen.labelRange * opacity * lerp(plainAlpha, fadeHidden ? n.screen.visibility : 1, lit),
     pin * n.screen.visibility,
   );
   if (alpha <= HIDDEN) return;

@@ -446,59 +446,79 @@ export function boundsForce(strength = 0.25): BoundsForce {
   return force;
 }
 
-/** A neighbour's place round the hovered node: the angle it sits at, and which ring (0 is outer). */
+/** A neighbour's place round the hovered node: the angle it sits at, and which ring (0 is inner). */
 export interface RingSlot {
   angle: number;
   ring: number;
 }
 
-/**
- * On-screen radii for spreading `count` neighbours round a node with at least `gap` pixels
- * between them, between `minRadius` and `maxRadius` from it. One ring if that fits, as small as
- * the gap allows. Otherwise the outer ring sits at `maxRadius` with every other neighbour, and the
- * rest go on an inner ring placed so that the closest pair, along it or across to the outer ring,
- * is as far apart as it can be; or all on the outer ring, if that is roomier still. An odd number
- * on two rings leaves one place empty, as `ringSlots` does, so the rings alternate all the way.
- */
-export function spreadRadii(
-  count: number,
-  gap: number,
-  minRadius: number,
-  maxRadius: number,
-): number[] {
-  if (!(gap > 0) || !(count >= 1) || !Number.isFinite(minRadius + maxRadius)) return [];
-  const lo = Math.max(minRadius, 0);
-  const hi = Math.max(maxRadius, lo);
-  if (!(hi > 0)) return [];
-  const needed = (count * gap) / (2 * Math.PI);
-  if (needed <= hi || count < 4) return [clamp(needed, lo, hi)];
-  // Neighbours next to each other are a step apart, on different rings; on the same ring, two.
-  const step = (2 * Math.PI) / (count + (count % 2));
-  let best = hi;
-  let bestGap = 2 * hi * Math.sin(Math.PI / count);
-  for (let i = 0; i < 32; i++) {
-    const r = lo + ((hi - lo) * i) / 32;
-    const along = 2 * r * Math.sin(step);
-    const across = Math.hypot(hi - r * Math.cos(step), r * Math.sin(step));
-    const g = Math.min(along, across);
-    if (g > bestGap) {
-      bestGap = g;
-      best = r;
-    }
-  }
-  return best < hi ? [hi, best] : [hi];
+/** One ring of spread neighbours: its radius and how many neighbours sit on it. */
+export interface Ring {
+  radius: number;
+  count: number;
+}
+
+/** What `planRings` needs to know, all distances in layout pixels from the hub. */
+export interface RingRoom {
+  /** Least radius: rings stay clear of the hub. */
+  inner: number;
+  /** Furthest radius at which neighbours are still shown in full with the hub in view. */
+  shown: number;
+  /** Least radius past `shown` at which neighbours are out of sight (0: as near as `spacing` allows). */
+  hidden: number;
+  /** Least distance between two neighbours anywhere, so they stand apart once scrolled to. */
+  spacing: number;
+  /** How many neighbours fit round a ring of radius `r` with room to spare as it looks with the hub in view. */
+  fits(r: number): number;
 }
 
 /**
- * Evenly spaced places round `hub` for `neighbours`, in the order they already sit around it and
- * turned to where they are, so each moves as little as it can. With two rings, neighbours take
- * turns between them, and an odd number leaves one place empty so no two next to each other
- * share a ring.
+ * Rings to spread `count` neighbours on. If they all fit round one ring within `shown`, that ring,
+ * as small as fits them (but at least `inner`). Otherwise the first ring, at `shown`, takes as many
+ * as fit round it, and the rest go on rings further out, out of sight until they are scrolled to:
+ * the first past both `hidden` and a `spacing` beyond the ring inside it, each `spacing` further
+ * out, with neighbours `spacing` apart round them.
+ */
+export function planRings(count: number, room: RingRoom): Ring[] {
+  const { inner, spacing } = room;
+  if (!(count >= 1) || !(spacing > 0) || !Number.isFinite(inner + room.shown + spacing)) return [];
+  const lo = Math.max(inner, 0);
+  const shown = Math.max(room.shown, lo);
+  const fits = (r: number) => Math.max(1, Math.floor(room.fits(r)) || 0);
+  if (fits(shown) >= count) {
+    // The smallest ring that fits them all; `fits` grows with the radius.
+    let a = lo;
+    let b = shown;
+    if (fits(a) >= count) return [{ radius: a, count }];
+    for (let i = 0; i < 30; i++) {
+      const mid = (a + b) / 2;
+      if (fits(mid) >= count) b = mid;
+      else a = mid;
+    }
+    return [{ radius: b, count }];
+  }
+  const rings: Ring[] = [{ radius: shown, count: fits(shown) }];
+  let left = count - rings[0]!.count;
+  let r = Math.max(shown + spacing, room.hidden || 0);
+  while (left > 0) {
+    const n = Math.min(left, Math.max(1, Math.floor((2 * Math.PI * r) / spacing)));
+    rings.push({ radius: r, count: n });
+    left -= n;
+    r += spacing;
+  }
+  return rings;
+}
+
+/**
+ * Evenly spaced places round `hub` for `neighbours` on rings holding `counts` of them (inner ring
+ * first), in the order they already sit around it and turned to where they are, so each moves as
+ * little as it can. The rings' neighbours are interleaved round the hub, every ring's spread evenly
+ * round it, so none sits straight behind one on another ring.
  */
 export function ringSlots(
   hub: { x?: number; y?: number },
   neighbours: GraphNode[],
-  rings: number,
+  counts: number[],
 ): Map<string, RingSlot> {
   const slots = new Map<string, RingSlot>();
   const n = neighbours.length;
@@ -508,17 +528,32 @@ export function ringSlots(
   const around = neighbours
     .map((node) => ({ id: node.id, theta: Math.atan2((node.y ?? 0) - hy, (node.x ?? 0) - hx) }))
     .sort((a, b) => a.theta - b.theta);
-  const step = (2 * Math.PI) / (rings > 1 ? n + (n % 2) : n);
-  // Turn the slots by the circular mean of how far each neighbour is from its own.
+  // Each ring's places, as fractions of a turn: evenly spaced round it, the rings offset from one
+  // another. Taken in order round the hub, they are the neighbours' places.
+  const rings = counts.filter((c) => c > 0);
+  const total = rings.reduce((sum, c) => sum + c, 0);
+  const places: { at: number; ring: number }[] = [];
+  rings.forEach((c, ring) => {
+    for (let t = 0; t < c; t++) places.push({ at: (t + (ring + 0.5) / rings.length) / c, ring });
+  });
+  // Neighbours beyond the planned places share the last ring's.
+  for (let t = total; t < n; t++)
+    places.push({ at: (t - total + 0.5) / Math.max(n - total, 1), ring: rings.length - 1 });
+  places.sort((a, b) => a.at - b.at);
+  // Turn the places by the circular mean of how far each neighbour is from its own.
   let sx = 0;
   let sy = 0;
   around.forEach((a, i) => {
-    sx += Math.cos(a.theta - i * step);
-    sy += Math.sin(a.theta - i * step);
+    const place = 2 * Math.PI * places[i]!.at;
+    sx += Math.cos(a.theta - place);
+    sy += Math.sin(a.theta - place);
   });
   const start = Math.hypot(sx, sy) > 1e-9 ? Math.atan2(sy, sx) : 0;
   around.forEach((a, i) => {
-    slots.set(a.id, { angle: start + i * step, ring: rings > 1 ? i % 2 : 0 });
+    slots.set(a.id, {
+      angle: start + 2 * Math.PI * places[i]!.at,
+      ring: Math.max(places[i]!.ring, 0),
+    });
   });
   return slots;
 }

@@ -10,11 +10,11 @@ import {
   groupedLinkStrengths,
   partitionedForce,
   pulledLinkDistance,
+  planRings,
   ringForce,
   ringSlots,
   settleFactor,
   settleForce,
-  spreadRadii,
   type ContentDetails,
   type GraphLink,
   type GraphNode,
@@ -394,6 +394,21 @@ describe("buildScene", () => {
     ]);
     // Connected labels remain at a readable size as well as fully opaque.
     expect(scene.labels.data[3]).toBe(12);
+  });
+
+  it("fades connected labels with their nodes when asked to (the scroll lens's spread)", () => {
+    const input = setup({ focusOnHover: false });
+    applyHover(input.nodes, input.links, "a");
+    input.hoveredId = "a";
+    input.fadeHiddenLabels = true;
+    // b, a's neighbour, is half hidden by the lens; a is in full view.
+    input.nodes[1]!.screen.visibility = 0.5;
+    const alphas = (scene: ReturnType<typeof buildScene>) =>
+      Array.from(scene.labels.view()).filter((_v, i) => i % LABEL_STRIDE === 8);
+    expect(alphas(buildScene(input)).sort()).toEqual([0.5, 1]);
+    // Out of sight: no label left behind.
+    input.nodes[1]!.screen.visibility = 0;
+    expect(alphas(buildScene(input))).toEqual([1]);
   });
 
   it("never labels a node outside the label radius, hovered or not", () => {
@@ -1304,37 +1319,45 @@ describe("hover isolation", () => {
     }
   });
 
-  it("spreads neighbours in one ring, or two staggered ones once one is crowded", () => {
-    // Few: as small as the gap allows, but clear of the hub.
-    expect(spreadRadii(2, 40, 60, 200)).toEqual([60]);
-    expect(spreadRadii(20, 40, 60, 200)[0]).toBeCloseTo((20 * 40) / (2 * Math.PI));
-    // No room between the hub and the limit: the limit gives way.
-    expect(spreadRadii(2, 40, 80, 50)).toEqual([80]);
-    // Too many for one ring: every other one moves to an inner ring, placed so that the closest
-    // pair is further apart than on one ring.
-    const closest = (count: number, radii: number[]) => {
-      const step = (2 * Math.PI) / count;
-      const pts = Array.from({ length: count }, (_, i) => {
-        const r = radii[radii.length > 1 ? i % 2 : 0]!;
-        return [r * Math.cos(i * step), r * Math.sin(i * step)] as const;
-      });
-      let min = Infinity;
-      for (let i = 0; i < count; i++)
-        for (let j = i + 1; j < count; j++)
-          min = Math.min(min, Math.hypot(pts[i]![0] - pts[j]![0], pts[i]![1] - pts[j]![1]));
-      return min;
+  it("plans one ring in view, then rings out of sight for the rest", () => {
+    // As many fit round a ring as its circumference over 40, as on a flat screen.
+    const room = {
+      inner: 60,
+      shown: 200,
+      hidden: 300,
+      spacing: 30,
+      fits: (r: number) => (2 * Math.PI * r) / 40,
     };
-    const two = spreadRadii(30, 40, 60, 120);
-    expect(two.length).toBe(2);
-    expect(two[0]).toBe(120);
-    expect(two[1]).toBeGreaterThanOrEqual(60);
-    expect(two[1]).toBeLessThan(120);
-    expect(closest(30, two)).toBeGreaterThan(closest(30, [120]) * 1.3);
-    // Nothing to spread, or no room.
-    expect(spreadRadii(0, 40, 60, 200)).toEqual([]);
-    expect(spreadRadii(5, 0, 60, 200)).toEqual([]);
-    expect(spreadRadii(5, 40, 0, 0)).toEqual([]);
-    expect(spreadRadii(5, 40, Number.NaN, 200)).toEqual([]);
+    // Few: one ring, as small as fits them, but clear of the hub.
+    expect(planRings(2, room)).toEqual([{ radius: 60, count: 2 }]);
+    const one = planRings(20, room);
+    expect(one.length).toBe(1);
+    expect(one[0]!.count).toBe(20);
+    expect(one[0]!.radius).toBeCloseTo((20 * 40) / (2 * Math.PI), 3);
+    expect(room.fits(one[0]!.radius)).toBeGreaterThanOrEqual(20 - 1e-6);
+    // Too many to fit in view: the first ring, at the edge of what is shown, takes as many as fit
+    // there; the rest go out of sight, `spacing` apart round rings `spacing` apart.
+    const many = planRings(60, room);
+    expect(many[0]).toEqual({ radius: 200, count: Math.floor((2 * Math.PI * 200) / 40) });
+    expect(many[1]!.radius).toBe(300);
+    expect(many[1]!.count).toBe(60 - many[0]!.count);
+    expect((2 * Math.PI * many[1]!.radius) / many[1]!.count).toBeGreaterThanOrEqual(30);
+    // Out of sight past both `hidden` and a spacing beyond the first ring; rings fill outwards.
+    const crowded = planRings(200, { ...room, hidden: 0 });
+    expect(crowded[1]!.radius).toBe(230);
+    expect(crowded.reduce((sum, ring) => sum + ring.count, 0)).toBe(200);
+    for (let i = 2; i < crowded.length; i++) {
+      expect(crowded[i]!.radius - crowded[i - 1]!.radius).toBe(30);
+    }
+    for (const ring of crowded.slice(1)) {
+      expect((2 * Math.PI * ring.radius) / ring.count).toBeGreaterThanOrEqual(30);
+    }
+    // No room between the hub and what is shown: the first ring sits clear of the hub anyway.
+    expect(planRings(2, { ...room, inner: 250 })).toEqual([{ radius: 250, count: 2 }]);
+    // Nothing to spread, or nothing to space them by.
+    expect(planRings(0, room)).toEqual([]);
+    expect(planRings(5, { ...room, spacing: 0 })).toEqual([]);
+    expect(planRings(5, { ...room, inner: Number.NaN })).toEqual([]);
   });
 
   it("gives each neighbour an evenly spaced place, in the order they sit around the hub", () => {
@@ -1346,7 +1369,7 @@ describe("hover isolation", () => {
       y: 10 + 50 * Math.sin(angle),
     });
     const ns = [around("a", 0.1), around("b", Math.PI), around("c", -0.1), around("d", 0.3)];
-    const slots = ringSlots(hub, ns, 1);
+    const slots = ringSlots(hub, ns, [4]);
     const angle = (id: string) => slots.get(id)!.angle;
     const turn = (a: number) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
     // Quarter turns apart, in the same order round the hub as before.
@@ -1362,17 +1385,27 @@ describe("hover isolation", () => {
       expect(moved).toBeLessThan(Math.PI / 2);
     }
     expect([...slots.values()].every((s) => s.ring === 0)).toBe(true);
-    // Two rings: neighbours take turns.
-    const two = ringSlots(hub, ns, 2);
-    // Counted from the lowest angle (c), so c and a are on different rings.
-    expect(order.map((id) => two.get(id)!.ring)).toEqual([1, 0, 1, 0]);
-    // An odd number on two rings leaves a place empty, so the rings still alternate: c, a and d
-    // take three of four quarter turns.
-    const odd = ringSlots(hub, ns.slice(0, 1).concat(ns.slice(2)), 2);
-    expect(["c", "a", "d"].map((id) => odd.get(id)!.ring)).toEqual([0, 1, 0]);
-    expect(turn(odd.get("a")!.angle - odd.get("c")!.angle)).toBeCloseTo(Math.PI / 2);
-    expect(turn(odd.get("d")!.angle - odd.get("a")!.angle)).toBeCloseTo(Math.PI / 2);
-    expect(ringSlots(hub, [], 2).size).toBe(0);
+    // Two rings of two: neighbours take turns, each ring spread evenly round the hub.
+    const two = ringSlots(hub, ns, [2, 2]);
+    const rings = order.map((id) => two.get(id)!.ring);
+    for (let i = 0; i < 4; i++) {
+      expect(rings[i]).not.toBe(rings[(i + 1) % 4]);
+      const next = two.get(order[(i + 1) % 4]!)!.angle;
+      expect(turn(next - two.get(order[i]!)!.angle)).toBeCloseTo(Math.PI / 2);
+    }
+    // Rings of different sizes: the inner ring's neighbours are evenly spaced round it, and the
+    // outer ring's fall between them.
+    const many = Array.from({ length: 9 }, (_, i) => around("m" + i, (i * 2 * Math.PI) / 9));
+    const mixed = ringSlots(hub, many, [3, 6]);
+    const inner = many.filter((n) => mixed.get(n.id)!.ring === 0);
+    expect(inner.length).toBe(3);
+    const angles = inner.map((n) => turn(mixed.get(n.id)!.angle)).sort((p, q) => p - q);
+    expect(turn(angles[1]! - angles[0]!)).toBeCloseTo((2 * Math.PI) / 3);
+    expect(turn(angles[2]! - angles[1]!)).toBeCloseTo((2 * Math.PI) / 3);
+    // Never two inner-ring neighbours side by side.
+    const ringOf = many.map((n) => mixed.get(n.id)!.ring);
+    for (let i = 0; i < 9; i++) expect(ringOf[i]! + ringOf[(i + 1) % 9]!).toBeGreaterThan(0);
+    expect(ringSlots(hub, [], [2]).size).toBe(0);
   });
 
   it("draws spread neighbours to their places round the hub, leaving pinned ones", () => {

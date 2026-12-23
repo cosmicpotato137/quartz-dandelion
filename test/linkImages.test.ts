@@ -15,8 +15,12 @@ import {
 import {
   centredSquare,
   coverSquare,
+  fitRadius,
   imageLayerSize,
+  loadImage,
   opaqueBounds,
+  pictureExtent,
+  sizedSvg,
 } from "../src/components/scripts/images";
 import { buildGraphModel } from "../src/components/scripts/layout";
 import { nodeRadius } from "../src/components/scripts/obsidian";
@@ -244,6 +248,137 @@ describe("image layers", () => {
     expect(imageLayerSize(400, 2, 256)).toBe(256);
     expect(imageLayerSize(400, 2, 300)).toBe(128);
     expect(imageLayerSize(400, 2, 100000)).toBe(32);
+  });
+});
+
+describe("sizedSvg", () => {
+  const root = (svg: string) => /<svg[^>]*>/.exec(svg)![0];
+  const size = (svg: string) => {
+    const tag = root(svg);
+    return [/\swidth="([^"]*)"/.exec(tag)?.[1], /\sheight="([^"]*)"/.exec(tag)?.[1]];
+  };
+
+  it("gives an SVG with only a viewBox the viewBox's shape", () => {
+    expect(size(sizedSvg('<svg viewBox="0 0 128 128"><path d="M0 0"/></svg>')!)).toEqual([
+      "512",
+      "512",
+    ]);
+    expect(size(sizedSvg('<svg viewBox="0 0 200 100"/>')!)).toEqual(["512", "256"]);
+    expect(size(sizedSvg('<svg viewBox="-5,-5 50 100"/>')!)).toEqual(["256", "512"]);
+    // A relative size says nothing about its shape, so it is replaced too.
+    expect(size(sizedSvg('<svg width="100%" height="100%" viewBox="0 0 10 20"/>')!)).toEqual([
+      "256",
+      "512",
+    ]);
+  });
+
+  it("works out a missing width or height from the viewBox", () => {
+    expect(size(sizedSvg('<svg viewBox="0 0 128 64" width="40">x</svg>')!)).toEqual(["40", "20"]);
+    expect(size(sizedSvg("<svg viewBox='0 0 128 64' height='1in'/>")!)).toEqual(["192", "96"]);
+  });
+
+  it("leaves a sized SVG alone, and sizes one with nothing to go on as browsers do", () => {
+    const sized = '<svg width="64" height="64" stroke-width="2"><g/></svg>';
+    expect(sizedSvg(sized)).toBe(sized);
+    expect(size(sizedSvg('<svg width="2499"><g/></svg>')!)).toEqual(["2499", "150"]);
+    expect(size(sizedSvg("<svg><g/></svg>")!)).toEqual(["300", "150"]);
+  });
+
+  it("finds the root element past the prologue, and changes nothing else", () => {
+    const text =
+      '<?xml version="1.0"?>\n<!-- an <svg width="1"> in a comment -->\n' +
+      '<svg xmlns="http://www.w3.org/2000/svg" stroke-width="3" data-x=\'a>b\' viewBox="0 0 4 2">' +
+      '<svg width="9" height="9"/></svg>';
+    const out = sizedSvg(text)!;
+    expect(
+      out.startsWith('<?xml version="1.0"?>\n<!-- an <svg width="1"> in a comment -->\n'),
+    ).toBe(true);
+    expect(out).toContain(
+      '<svg width="512" height="256" xmlns="http://www.w3.org/2000/svg" stroke-width="3" ' +
+        "data-x='a>b' viewBox=\"0 0 4 2\">",
+    );
+    expect(out.endsWith('<svg width="9" height="9"/></svg>')).toBe(true);
+    expect(sizedSvg("<html><body>no picture</body></html>")).toBeNull();
+  });
+});
+
+describe("fitting a picture in its node", () => {
+  // An 8 x 8 image with a visible 4 x 2 bar in it, at (2, 3).
+  const w = 8;
+  const h = 8;
+  const bar = new Uint8ClampedArray(w * h * 4);
+  for (let y = 3; y < 5; y++) for (let x = 2; x < 6; x++) bar[(y * w + x) * 4 + 3] = 255;
+
+  it("measures how far a picture reaches from its middle, as each shape measures it", () => {
+    const disc = pictureExtent(bar, w, h, "disc")!;
+    expect(disc.bounds).toEqual({ x: 2, y: 3, width: 4, height: 2 });
+    expect(disc.cover).toBe(1);
+    // To its corners: 2 across and 1 down from its middle.
+    expect(disc.reach).toBeCloseTo(Math.hypot(2, 1));
+    expect(pictureExtent(bar, w, h, "diamond")!.reach).toBeCloseTo(3);
+    // A ring of pixels covers little of its bounds: a logo rather than a photo.
+    const ring = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < 8; i++) {
+      ring[(0 * w + i) * 4 + 3] = 255;
+      ring[(7 * w + i) * 4 + 3] = 255;
+      ring[(i * w + 0) * 4 + 3] = 255;
+      ring[(i * w + 7) * 4 + 3] = 255;
+    }
+    expect(pictureExtent(ring, w, h, "disc")!.cover).toBeCloseTo(28 / 64);
+    expect(pictureExtent(new Uint8ClampedArray(w * h * 4), w, h, "disc")).toBeNull();
+  });
+
+  it("fits pictures inside the ring, a disc's with a margin", () => {
+    expect(fitRadius({ shape: "disc", ring: 0.12 })).toBeCloseTo(0.94 * 0.9);
+    expect(fitRadius({ shape: "diamond", ring: 0.12 })).toBeCloseTo(1 - 0.12 / Math.SQRT2);
+    expect(fitRadius({ shape: "disc", ring: 0 })).toBeCloseTo(0.9);
+  });
+});
+
+describe("loadImage", () => {
+  it("draws an SVG from a copy that has its own size", async () => {
+    const svg = '<svg viewBox="0 0 100 50"><rect width="100" height="50"/></svg>';
+    const blobs: Blob[] = [];
+    const sources: string[] = [];
+    const saved = {
+      fetch: globalThis.fetch,
+      Image: (globalThis as Record<string, unknown>)["Image"],
+      create: URL.createObjectURL,
+    };
+    globalThis.fetch = (async () =>
+      new Response(new Blob([svg], { type: "image/svg+xml" }))) as typeof fetch;
+    URL.createObjectURL = (blob: Blob) => {
+      blobs.push(blob);
+      return "blob:test/" + blobs.length;
+    };
+    (globalThis as Record<string, unknown>)["Image"] = class {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      crossOrigin: string | null = null;
+      decoding = "";
+      set src(value: string) {
+        sources.push(value);
+        setTimeout(() => this.onload?.(), 0);
+      }
+    };
+    try {
+      const image = (await loadImage("https://example.com/logo.svg?v=1")) as unknown as {
+        crossOrigin: string | null;
+      };
+      expect(image).not.toBeNull();
+      expect(sources).toEqual(["blob:test/1"]);
+      // Drawn from this page's own blob, so it needs no CORS of its own.
+      expect(image.crossOrigin).toBeNull();
+      const text = await blobs[0]!.text();
+      expect(text).toContain('<svg width="512" height="256" viewBox="0 0 100 50">');
+      // Cached: the same URL isn't fetched again.
+      await loadImage("https://example.com/logo.svg?v=1");
+      expect(sources.length).toBe(1);
+    } finally {
+      globalThis.fetch = saved.fetch;
+      (globalThis as Record<string, unknown>)["Image"] = saved.Image;
+      URL.createObjectURL = saved.create;
+    }
   });
 });
 
