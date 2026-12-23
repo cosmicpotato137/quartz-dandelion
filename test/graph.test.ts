@@ -80,7 +80,6 @@ describe("mergeGraphConfig", () => {
       lensSmoothing: 0.7,
       lensTransition: 400,
       lensSpread: 44,
-      lensSpot: 32,
       hoverLinkSlack: 14,
       hoverShift: 1,
       hoverFade: 250,

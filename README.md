@@ -143,8 +143,6 @@ interface D3Config {
     lensTransition: number;
     /** Scroll lens: least gap in pixels between the hovered node's neighbours, spread round it (0 = off) */
     lensSpread: number;
-    /** Scroll lens: radius in pixels of the soft light marking the centre (0 = none) */
-    lensSpot: number;
     /** Pixels the pointer may stray from a hovered node's links and keep the hover (0 = node only) */
     hoverLinkSlack: number;
     /** How far highlighted nodes move against the mouse while hovering (0 to 4; 0 = not at all) */
@@ -268,9 +266,8 @@ off every highlighted link ends the hover, which releases the pin and joins the 
   its edge reaches the centre. Nodes dragged past the inset keep shrinking and fade out instead of piling up on the rim.
   From the first touch on, the centre hovers like a resting mouse: whatever node the graph brings under it is
   highlighted, pinned and gathers its neighbours, and dragging along a highlighted link hands the hover to the
-  neighbour at its end. A soft light marks the centre (`lensSpot`), breathing until the graph is first touched. The
-  hovered node's neighbours are spread evenly round it, at least `lensSpread` pixels apart, so a busy node's links can
-  each be followed and its neighbours tapped. Tap a node to bring it into the lens (it eases to the centre, takes the
+  neighbour at its end. The hovered node's neighbours are spread evenly round it, at least `lensSpread` pixels apart,
+  so a busy node's links can each be followed and its neighbours tapped. Tap a node to bring it into the lens (it eases to the centre, takes the
   hover and stays there until the next touch), or tap empty space to bring that spot in. Tap the node already in the
   lens to open it. With `hover: false`, the node at the centre is only highlighted while a finger is down, and its
   neighbours aren't spread. With `drag: false`, the graph can't be dragged; tapping still brings nodes in. A finger
@@ -297,7 +294,6 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a tap on the `scroll` lens brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                                          |
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                    |
 | `lensSpread`         | `44`     | `scroll` only. While a node is hovered, its neighbours are spread evenly round it in the order they already sit, at least this many pixels apart on screen: in one ring as close as that allows (but clear of the node), or in two staggered rings when one would crowd them. The rings reach no further than where the lens still draws nodes without fading them (see `lensHideScale`), unless the node itself is too big to leave a gap of room. Needs hover. 0 leaves the neighbours to the physics.                        |
-| `lensSpot`           | `32`     | `scroll` only. Radius in pixels of the soft light marking the centre, where the lens hovers like a resting mouse. It breathes until the graph is first touched and brightens while a finger is down. It takes the hover colour (`--tertiary`); set `--graph-lens-spot` to change it. 0 hides it.                                                                                                                                                                                                                                |
 
 ### Tuning hover
 

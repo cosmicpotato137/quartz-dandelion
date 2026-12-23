@@ -95,11 +95,6 @@ export interface GraphDisplayOptions {
    */
   lensSpread: number;
   /**
-   * Scroll lens: radius in pixels of the soft light marking the centre, where the lens hovers like
-   * a resting mouse. 0 hides it.
-   */
-  lensSpot: number;
-  /**
    * Pixels the pointer may stray from one of a hovered node's highlighted links and keep the
    * hover, so it can travel down the link to the neighbour at the other end. 0 keeps the hover
    * only while the pointer is on the node.
@@ -164,7 +159,6 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
   lensSmoothing: 0.7,
   lensTransition: 400,
   lensSpread: 44,
-  lensSpot: 32,
   hoverLinkSlack: 14,
   hoverShift: 1,
   hoverFade: 250,

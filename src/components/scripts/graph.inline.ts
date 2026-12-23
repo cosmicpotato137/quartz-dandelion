@@ -426,24 +426,8 @@ import {
       // Milliseconds the lens takes to blend between the pull outside and the lens inside.
       var lensTransition = displayNumber("lensTransition", 0);
       // Scroll lens: the least on-screen gap between the neighbours spread round the node in the
-      // lens (0 leaves them to the physics), and the radius of the light marking the centre.
+      // lens; 0 leaves them to the physics.
       var lensSpread = displayNumber("lensSpread", 0, 200);
-      var lensSpot = displayNumber("lensSpot", 0, 200);
-      // Scroll lens: a soft light shows where the centre is, the mouse that never moves. It sits
-      // under the canvas, which is transparent, so nodes passing through it are drawn over it.
-      var spot = null;
-      if (lensMode === "scroll" && lensSpot > 0) {
-        spot = document.createElement("div");
-        spot.className = "graph-lens-spot";
-        spot.setAttribute("aria-hidden", "true");
-        spot.style.width = 2 * lensSpot + "px";
-        spot.style.height = 2 * lensSpot + "px";
-        spot.style.left = canvas.offsetLeft + width / 2 + "px";
-        spot.style.top = canvas.offsetTop + height / 2 + "px";
-        // Positioned, so it is stacked over the spot that comes before it.
-        canvas.style.position = "relative";
-        graph.insertBefore(spot, canvas);
-      }
       // Hovering: the hover is kept while the mouse stays this close to a highlighted link, so it
       // can travel down the link to a neighbour, and the highlighted nodes move against the mouse
       // by `hoverShift` of the distance it moves across the graph.
@@ -998,7 +982,6 @@ import {
           // Scroll lens: a touch stops a tap's pan and wakes the hover at the centre.
           panTarget = null;
           centreHover = true;
-          if (spot) spot.classList.add("active", "touched");
           dirty = true;
         }
       }
@@ -1051,7 +1034,6 @@ import {
         // A pause before letting go cancels the fling.
         if (event.timeStamp - pointer.lastTime > 80) velocity = [0, 0];
         var openable = pointer.openable;
-        if (spot) spot.classList.remove("active");
         dragged = null;
         syncPhysics();
         pointer = null;
