@@ -6,7 +6,6 @@
 // makes nodes bigger or smaller.
 
 import { mixRgb, mixRgbInto, type RGB } from "./color";
-import type { ImageRect } from "./images";
 import { distanceOutside, labelRange, project, visibility, type Lens } from "./lens";
 import { clamp, lerp, smoothstep } from "./math";
 import { textAlpha } from "./obsidian";
@@ -54,10 +53,10 @@ export const LINE_STRIDE = 8;
 /** tip (2), unit direction (2), size, rgba (4). */
 export const ARROW_STRIDE = 9;
 /**
- * centre (2), radius, shape, fill (3), stroke (3), stroke width, alpha, image dimming, image uv
- * rect (4; all 0 for a node without an image).
+ * centre (2), radius, shape, fill (3), stroke (3), stroke width, alpha, image dimming, image layer
+ * (-1 for a node without an image).
  */
-export const NODE_STRIDE = 17;
+export const NODE_STRIDE = 14;
 /** top-left (2), size (2), uv rect (4), alpha. */
 export const LABEL_STRIDE = 9;
 
@@ -133,10 +132,17 @@ export interface RenderNode {
   strokeFactor: number;
   label: LabelRect | null;
   /**
-   * Where the node's image is in the image atlas, once it has loaded. The image fills the node
-   * inside its stroke, over `fill` where it is transparent, and the node has no label.
+   * The layer of the renderer's image array holding the node's image, once it has loaded. The
+   * image covers the node's shape inside its stroke, over `fill` where it is transparent, and the
+   * node has no label.
    */
-  image?: ImageRect | null;
+  imageLayer?: number | null;
+  /**
+   * How far the node's label is pinned on, 0 to 1: a pinned label is drawn at least its plain
+   * size, whatever the lens, the hover and the label opacity say, faded only with the node itself.
+   * Left out, nothing is pinned.
+   */
+  labelPin?: number;
   /** True for the hovered node and its neighbours. */
   active: boolean;
   /**
@@ -705,7 +711,7 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   if (hovered) pushNode(layerOf(hovered).nodes, hovered, nodeDim(hovered), palette.light);
 
   const labelOpacity = clamp(input.labelOpacity ?? 1, 0, 1);
-  if (labelOpacity <= HIDDEN) return scene;
+  if (labelOpacity <= HIDDEN && !nodes.some((n) => (n.labelPin ?? 0) > HIDDEN)) return scene;
 
   for (const n of nodes) {
     if (n !== hovered) pushNodeLabel(scene, n, opts, hover, labelOpacity, input.bounds);
@@ -732,11 +738,11 @@ function pushNode(buf: InstanceBuffer, n: RenderNode, dim: number, bg: RGB) {
   d[o + 11] = v;
   // An image is faded towards the fill (already faded towards `bg`) as far as the colours are.
   d[o + 12] = dim;
-  const image = n.image;
-  d[o + 13] = image ? image.u0 : 0;
-  d[o + 14] = image ? image.v0 : 0;
-  d[o + 15] = image ? image.u1 : 0;
-  d[o + 16] = image ? image.v1 : 0;
+  d[o + 13] = hasImage(n) ? n.imageLayer! : -1;
+}
+
+function hasImage(n: RenderNode): boolean {
+  return n.imageLayer != null && n.imageLayer >= 0;
 }
 
 /**
@@ -744,7 +750,8 @@ function pushNode(buf: InstanceBuffer, n: RenderNode, dim: number, bg: RGB) {
  * in a hovered neighbourhood. Plain, it fades in as the lens makes its node bigger and out away
  * from the lens centre, and out altogether as far as the graph is hovered (`hover`). Highlighted,
  * it is at least its plain size and faded only by the label radius, whatever the lens is doing.
- * Either way it is faded by `opacity`.
+ * Either way it is faded by `opacity`. A pinned label (`labelPin`) is shown regardless, as far as
+ * it is pinned and its node is visible.
  */
 function pushNodeLabel(
   scene: Scene,
@@ -755,16 +762,21 @@ function pushNodeLabel(
   bounds: SceneInput["bounds"],
 ) {
   // A node drawn as an image is its own label.
-  if (n.image) return;
+  if (hasImage(n)) return;
   const lit = highlightOf(n);
+  const pin = clamp(n.labelPin ?? 0, 0, 1);
   const plainScale = labelScale(n.screen.scale);
   const plainAlpha =
     lit < 1 && hover < 1
       ? textAlpha(n.screen.scale, opts.textFadeThreshold) * n.screen.visibility * (1 - hover)
       : 0;
-  const alpha = n.screen.labelRange * opacity * lerp(plainAlpha, 1, lit);
+  const alpha = Math.max(
+    n.screen.labelRange * opacity * lerp(plainAlpha, 1, lit),
+    pin * n.screen.visibility,
+  );
   if (alpha <= HIDDEN) return;
-  const scale = lit > 0 ? lerp(plainScale, Math.max(plainScale, 1), lit) : plainScale;
+  const grow = Math.max(lit, pin);
+  const scale = grow > 0 ? lerp(plainScale, Math.max(plainScale, 1), grow) : plainScale;
   pushLabel(scene, n, scale, alpha, bounds);
 }
 

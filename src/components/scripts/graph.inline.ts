@@ -7,7 +7,7 @@ import {
   resolveBasePath,
 } from "@quartz-community/utils";
 import { parseRgb } from "./color";
-import { buildImageAtlas, imageCellSize, loadImage } from "./images";
+import { imageLayerSize, loadImage, renderImageLayer } from "./images";
 import { buildLabelAtlas } from "./labels";
 import {
   buildGraphModel,
@@ -31,6 +31,7 @@ import {
   keepBox,
   lensStrength,
   project,
+  shiftAlong,
   unproject,
 } from "./lens";
 import { createRenderer } from "./renderer";
@@ -74,6 +75,9 @@ import {
   var DRAG_WAKE_PIXELS = 0.5;
   // Width of the ring round a node drawn as an image, as a fraction of its radius.
   var IMAGE_RING = 0.12;
+  // Scroll lens: a touch on a graph still gliding faster than this (pixels per millisecond) after
+  // a fling only stops it, so a tap meant to stop the graph never opens a page.
+  var FLING_STOP = 0.02;
 
   function numberOr(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
@@ -256,7 +260,11 @@ import {
       ]);
     }
 
-    async function renderGraph(graph, fullSlug, renderGeneration) {
+    // `director` (optional, see the scripting API at the end of this file) lets another script run
+    // the graph: show only some nodes at first and reveal the rest over time, react to hovers,
+    // keep some nodes from opening their pages, and so on. Without one, every node is shown.
+    async function renderGraph(graph, fullSlug, renderGeneration, director) {
+      director = director || null;
       var slug = simplifySlug(fullSlug);
       if (slug === "") slug = "index";
       var visited = getVisited();
@@ -270,8 +278,9 @@ import {
       var config = JSON.parse(graph.dataset["cfg"] || "{}");
       var display = config.display || {};
       var forces = config.forces || {};
-      // Drag nodes with the focus lens, or the whole graph with the scroll lens. A finger never
-      // drags a node.
+      // Whether a mouse can move nodes around (focus lens). A finger or pen never does, so this is
+      // always off on touch screens. It has nothing to do with scrolling the scroll lens by touch
+      // and drag, which always works.
       var enableDrag = config.drag;
       // Hover effects (highlight, pinning, regrouped physics, link pull, shift against the mouse).
       // Off, only a press or drag highlights a node's neighbourhood, and only while it is held.
@@ -329,14 +338,15 @@ import {
         return function () {};
       }
 
-      var canToggleTags = !!config.showTags && config.tagToggle !== false;
+      // The tag toggle re-renders the page's own graphs, so a directed graph has none.
+      var canToggleTags = !director && !!config.showTags && config.tagToggle !== false;
       var hideTags = canToggleTags && hideTagsState;
 
       var externalRaw = (await externalReady) || {};
       var linkImagesRaw = (await linkImagesReady) || {};
       if (isStale()) return function () {};
 
-      var model = buildGraphModel({
+      var fullModel = buildGraphModel({
         data: data,
         externalLinks: externalRaw,
         slug: slug,
@@ -349,15 +359,59 @@ import {
         linkImages: linkImagesRaw,
         imageSize: displayNumber("imageSize", 0.5, 5),
       });
+      var simById = new Map();
+      for (var si = 0; si < fullModel.nodes.length; si++) {
+        simById.set(fullModel.nodes[si].id, fullModel.nodes[si]);
+      }
+
+      // The nodes in play: in the physics, the fit, hit tests and the frame. Null puts every node
+      // in play, as it is without a director; a director can start with fewer and reveal more.
+      var inPlay = null;
+      if (director && Array.isArray(director.initial)) {
+        inPlay = new Set(
+          director.initial.filter(function (id) {
+            return simById.has(id);
+          }),
+        );
+      }
+      // A director can hand over where nodes were (world coordinates), e.g. from an earlier render.
+      if (director && director.positions) {
+        for (var pid in director.positions) {
+          var seeded = simById.get(pid);
+          var at = director.positions[pid];
+          if (seeded && at && isFinite(at[0]) && isFinite(at[1])) {
+            seeded.x = at[0];
+            seeded.y = at[1];
+          }
+        }
+      }
+      function isInPlay(id) {
+        return inPlay === null || inPlay.has(id);
+      }
+      // The part of the model in play; the whole of it unless a director holds nodes back.
+      function playModel() {
+        if (inPlay === null) return fullModel;
+        return {
+          nodes: fullModel.nodes.filter(function (n) {
+            return inPlay.has(n.id);
+          }),
+          links: fullModel.links.filter(function (l) {
+            return inPlay.has(l.source.id) && inPlay.has(l.target.id);
+          }),
+          linkKeys: fullModel.linkKeys,
+        };
+      }
+      var model = playModel();
       var nodes = model.nodes;
 
       var baseLinkDistance = Math.max(0, forceNumber("linkDistance"));
-      var simulation = createSimulation(d3, model, {
+      var simulationForces = {
         centreStrength: sliderToStrength(forceNumber("centreForce")),
         chargeStrength: repelStrength(forceNumber("repelForce")),
         linkStrength: sliderToStrength(forceNumber("linkForce")),
         linkDistance: baseLinkDistance,
-      });
+      };
+      var simulation = createSimulation(d3, model, simulationForces);
       var linkSpring = simulation.force("link");
       // Ticks are driven from the animation loop below, so layout and drawing share one frame.
       simulation.stop();
@@ -461,8 +515,10 @@ import {
       var mouseOver = false;
       var labelsShown = 0;
 
+      // Every node gets a label and a render node up front, in play or not, so revealing one later
+      // is only a matter of putting it in play.
       var atlas = buildLabelAtlas(
-        nodes.map(function (n) {
+        fullModel.nodes.map(function (n) {
           return n.text;
         }),
         fontPx,
@@ -473,10 +529,10 @@ import {
       );
       renderer.setLabelAtlas(atlas.canvas);
 
-      var renderNodes = [];
+      var allRenderNodes = [];
       var renderById = new Map();
-      for (var i = 0; i < nodes.length; i++) {
-        var node = nodes[i];
+      for (var i = 0; i < fullModel.nodes.length; i++) {
+        var node = fullModel.nodes[i];
         var color =
           node.id === slug || node.external
             ? secondary
@@ -487,7 +543,7 @@ import {
         var hollow = node.tag || node.external;
         var renderNode = {
           sim: node,
-          screen: { x: 0, y: 0, scale: 1, visibility: 1, labelRange: 1 },
+          screen: { x: 0, y: 0, scale: 1, visibility: 0, labelRange: 1 },
           shape: node.external ? SHAPE_DIAMOND : SHAPE_DISC,
           fill: hollow ? palette.light : color,
           stroke: color,
@@ -495,66 +551,70 @@ import {
           label: atlas.rects[i],
           active: false,
           highlight: 0,
+          labelPin: 0,
+          // How far the node has faded in since it was revealed, 0 to 1 (see revealFade).
+          reveal: 1,
         };
-        renderNodes.push(renderNode);
+        allRenderNodes.push(renderNode);
         renderById.set(node.id, renderNode);
       }
-      // Nodes that a link with an image inside points to are drawn as plain nodes until their image
-      // loads; then each shows its image in a ring of its colour, with no label. The atlas is
-      // rebuilt (at most once a frame) as images arrive, and an image that fails leaves its node.
-      var imageNodes = renderNodes.filter(function (n) {
-        return !!n.sim.image;
+      var renderNodes = allRenderNodes.filter(function (n) {
+        return isInPlay(n.sim.id);
       });
-      var loadedImages = imageNodes.map(function () {
+      // Nodes that a link with an image inside points to are drawn as plain nodes until their image
+      // loads; then each shows its image, covering its disc (or an external link's diamond) inside
+      // a ring of its colour, with no label. Each image gets its own layer of the renderer's image
+      // array, drawn once when it loads and uploaded at most once a frame; an image that fails
+      // leaves its node as it was. Beyond the layers the GPU has, nodes stay plain.
+      var imageNodes = allRenderNodes
+        .filter(function (n) {
+          return !!n.sim.image;
+        })
+        .slice(0, renderer.maxImageLayers);
+      // Images are drawn biggest at the lens centre, as labels are. Radii never change.
+      var biggestImage = 0;
+      for (var ib = 0; ib < imageNodes.length; ib++) {
+        biggestImage = Math.max(biggestImage, imageNodes[ib].sim.radius);
+      }
+      var imageSize = imageLayerSize(
+        biggestImage * magnification * layoutNodeScale(2),
+        dpr,
+        imageNodes.length,
+      );
+      var imageLayers = imageNodes.map(function () {
         return null;
       });
       var imagesStale = false;
       imageNodes.forEach(function (n, index) {
         loadImage(imageUrl(n.sim.image)).then(function (image) {
           if (stopAnimation || !image) return;
-          loadedImages[index] = image;
+          var layer = renderImageLayer(image, imageSize);
+          if (!layer) return;
+          imageLayers[index] = layer;
           imagesStale = true;
         });
       });
 
-      function updateImageAtlas() {
-        // Images are drawn biggest at the lens centre, as labels are.
-        var biggest = 0;
-        for (var i = 0; i < imageNodes.length; i++) {
-          biggest = Math.max(biggest, imageNodes[i].sim.radius);
-        }
-        // Only loaded images take a place in the atlas.
-        var loaded = [];
-        var owners = [];
-        loadedImages.forEach(function (image, index) {
-          if (!image) return;
-          loaded.push(image);
-          owners.push(imageNodes[index]);
-        });
-        var built = buildImageAtlas(
-          loaded,
-          imageCellSize(biggest * magnification * layoutNodeScale(2), dpr),
-          renderer.maxTextureSize,
-        );
-        if (!built) return;
-        renderer.setImageAtlas(built.canvas);
-        owners.forEach(function (n, index) {
-          var rect = built.rects[index];
-          if (!rect) return;
-          n.image = rect;
-          n.shape = SHAPE_DISC;
+      function updateImages() {
+        renderer.setImages(imageSize, imageLayers);
+        imageNodes.forEach(function (n, index) {
+          if (!imageLayers[index]) return;
+          n.imageLayer = index;
           n.fill = palette.light;
           n.strokeFactor = IMAGE_RING;
         });
       }
 
       // Radii never change, so the largest one is fixed too.
+      // (Over every node, so the fit doesn't change as nodes are revealed.)
       var maxRadius = 0;
-      for (var j = 0; j < nodes.length; j++) maxRadius = Math.max(maxRadius, nodes[j].radius);
+      for (var j = 0; j < fullModel.nodes.length; j++) {
+        maxRadius = Math.max(maxRadius, fullModel.nodes[j].radius);
+      }
 
       // Obsidian draws one line for a pair of notes that link to each other, but an arrow for each.
-      var renderLinks = model.links.map(function (link) {
-        var hasReverse = model.linkKeys.has(link.target.id + "\n" + link.source.id);
+      var allRenderLinks = fullModel.links.map(function (link) {
+        var hasReverse = fullModel.linkKeys.has(link.target.id + "\n" + link.source.id);
         return {
           source: renderById.get(link.source.id),
           target: renderById.get(link.target.id),
@@ -562,6 +622,9 @@ import {
           active: false,
           highlight: 0,
         };
+      });
+      var renderLinks = allRenderLinks.filter(function (l) {
+        return isInPlay(l.source.sim.id) && isInPlay(l.target.sim.id);
       });
 
       // --- Lens: world -> layout (fit) -> screen (lens). ---
@@ -604,11 +667,6 @@ import {
       // focus lens shows it with the mouse at the centre, until the user drags or a node is hovered.
       var scrollFocus = null;
       var velocity = [0, 0];
-      // Scroll lens: where a tap sends the view, eased to the centre by stepView: a node (followed
-      // as it moves, until the next touch) or a world point. Null when not heading anywhere.
-      var panTarget = null;
-      // Whether the tapped node has reached the centre (and taken the hover).
-      var panArrived = false;
 
       function graphBounds() {
         var b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
@@ -642,8 +700,24 @@ import {
         return cachedTargetFit;
       }
 
+      // A director's `stableFit` keeps the canvas-sized box round the world origin in the fit, so a
+      // small graph is drawn at its plain size round the centre and visibly moves about, rather
+      // than being scaled up and re-centred on every step. A graph outgrowing the box fits as usual.
+      var stableFit = !!(director && director.stableFit);
+      function withHomeBox(b) {
+        var hw = Math.max(width / 2 - lensInset, 1);
+        var hh = Math.max(height / 2 - lensInset, 1);
+        return {
+          minX: Math.min(isFinite(b.minX) ? b.minX : 0, -hw),
+          minY: Math.min(isFinite(b.minY) ? b.minY : 0, -hh),
+          maxX: Math.max(isFinite(b.maxX) ? b.maxX : 0, hw),
+          maxY: Math.max(isFinite(b.maxY) ? b.maxY : 0, hh),
+        };
+      }
+
       function computeTargetFit() {
         var b = graphBounds();
+        if (stableFit) b = withHomeBox(b);
         if (!isFinite(b.minX)) return { k: 1, x: width / 2, y: height / 2 };
         // The whole graph fits inside the inset box; the lens only rearranges it. Fit the node
         // centres first, then again leaving room for the nodes drawn at that size. The scroll lens
@@ -672,27 +746,6 @@ import {
           fit = targetFit();
           moved = true;
         } else if (lensMode === "scroll") {
-          // A tap eases its target to the centre, and keeps a node there while the physics moves
-          // it; the next touch lets go.
-          if (panTarget && !pointer) {
-            var from = scrollFocus || defaultScrollFocus();
-            var to = clampFocus([panTarget.x, panTarget.y]);
-            var fx = lerp(from[0], to[0], e);
-            var fy = lerp(from[1], to[1], e);
-            if (Math.hypot(to[0] - fx, to[1] - fy) * fit.k * magnification < 0.5) {
-              fx = to[0];
-              fy = to[1];
-              if (panTarget.id === undefined) {
-                panTarget = null;
-              } else if (!panArrived) {
-                // A tapped node that has arrived takes the hover, even from a node whose links
-                // the centre is still near (see hoverTarget).
-                panArrived = true;
-                if (enableHover) updateHoverInfo(panTarget.id);
-              }
-            }
-            scrollFocus = [fx, fy];
-          }
           // The scale follows the fit even while hovering, since the lens never leaves the centre
           // for it to zoom away from. The centre tracks the focus exactly, so dragging never lags.
           var ks = lerp(fit.k, targetFit().k, ease);
@@ -786,6 +839,8 @@ import {
       // --- Interaction: hover, node dragging (focus lens), graph dragging (scroll lens), taps. ---
 
       var hoveredNodeId = null;
+      // Hover changes the director has yet to hear about (node IDs, null for none), oldest first.
+      var hoverEvents = [];
       var dirty = true;
       var pointer = null;
       // The node being dragged with the focus lens.
@@ -873,24 +928,28 @@ import {
         syncPhysics();
         warm(0.2);
         pullStale = true;
-        if (lensMode === "focus") canvas.style.cursor = newHoveredId !== null ? "pointer" : "";
+        if (lensMode === "focus") canvas.style.cursor = cursorFor(hoveredNode());
         dirty = true;
+        // Told at the start of the next frame, so a director revealing nodes in response never
+        // changes what is in play halfway through drawing one.
+        if (director && typeof director.onHover === "function") hoverEvents.push(newHoveredId);
       }
 
       // Moves the highlighted nodes as one, against the mouse moving from screen point `from` to
       // `to`: by hoverShift times how far the graph point under the mouse moved, through the lens
       // as it is now. Moving along a highlighted link keeps the link under the mouse and brings
-      // the neighbour at its end in. Works whether or not the physics has stopped. Only a mouse
-      // moving away from the canvas centre shifts them, so they only ever move inwards and are
-      // never pushed out against the edge.
+      // the neighbour at its end in. Works whether or not the physics has stopped. A mouse moving
+      // towards the canvas centre shifts them less than one moving away from it: by as much near
+      // the centre, by less and less towards the edges, and not at all at an edge (shiftAlong,
+      // on each axis), so near an edge they move inwards and are never pushed out against it.
       function shiftFocus(from, to) {
         var midX = width / 2;
         var midY = height / 2;
-        if (Math.hypot(to[0] - midX, to[1] - midY) <= Math.hypot(from[0] - midX, from[1] - midY)) {
-          return;
-        }
+        var mx = shiftAlong(to[0] - from[0], (from[0] + to[0]) / 2 - midX, midX);
+        var my = shiftAlong(to[1] - from[1], (from[1] + to[1]) / 2 - midY, midY);
+        if (mx === 0 && my === 0) return;
         var a = screenToWorld(from[0], from[1]);
-        var b = screenToWorld(to[0], to[1]);
+        var b = screenToWorld(from[0] + mx, from[1] + my);
         var dx = (a[0] - b[0]) * hoverShift;
         var dy = (a[1] - b[1]) * hoverShift;
         if (!isFinite(dx) || !isFinite(dy) || (dx === 0 && dy === 0)) return;
@@ -912,7 +971,18 @@ import {
         dirty = true;
       }
 
+      // Whether clicking node `id` opens it; a director can say no.
+      function canOpen(id) {
+        return !(director && typeof director.canOpen === "function" && !director.canOpen(id));
+      }
+
+      // The cursor over render node `n` (or nothing): a pointer only if clicking opens it.
+      function cursorFor(n) {
+        return n && canOpen(n.sim.id) ? "pointer" : "";
+      }
+
       function openNode(n) {
+        if (!canOpen(n.id)) return;
         if (n.external) {
           window.open(n.id, "_blank", "noopener,noreferrer");
         } else {
@@ -956,9 +1026,8 @@ import {
           lastTime: event.timeStamp,
           startTime: event.timeStamp,
           moved: false,
-          // Scroll lens: the node in the lens, which a tap opens rather than brings in. Only one
-          // already shown as hovered, so the first touch never opens a page.
-          openable: lensMode !== "scroll" ? null : enableHover ? hoveredNodeId : centreHoverId(),
+          // Scroll lens: whether this touch stops the graph gliding after a fling, and so is no tap.
+          stopsFling: lensMode === "scroll" && Math.hypot(velocity[0], velocity[1]) > FLING_STOP,
         };
         velocity = [0, 0];
         if (canvas.setPointerCapture) {
@@ -972,15 +1041,14 @@ import {
           lensTarget = p;
           insideTarget = 1;
           pullTarget = edgePull;
-          if (hit && enableDrag && event.pointerType !== "touch") {
+          if (hit && enableDrag && event.pointerType === "mouse") {
             dragged = hit.sim;
             syncPhysics();
             warm(0.3);
           }
           updateHoverInfo(hit ? hit.sim.id : null);
         } else {
-          // Scroll lens: a touch stops a tap's pan and wakes the hover at the centre.
-          panTarget = null;
+          // Scroll lens: a touch wakes the hover at the centre.
           centreHover = true;
           dirty = true;
         }
@@ -998,7 +1066,7 @@ import {
           if (!enableHover || lensMode === "scroll") {
             // Still show that nodes are clickable, without any hover effect. The scroll lens
             // hovers at the centre, not under the mouse.
-            canvas.style.cursor = pickNode(p) ? "pointer" : "";
+            canvas.style.cursor = cursorFor(pickNode(p));
             return;
           }
           var before = hoveredNodeId;
@@ -1019,7 +1087,9 @@ import {
         if (lensMode === "focus") {
           // A dragged node is moved to the pointer by the frame loop, through the lens as it is then.
           lensTarget = p;
-        } else if (pointer.moved && enableDrag) {
+        } else if (pointer.moved) {
+          // Scroll lens: touch and drag scrolls the graph under the lens, on every graph. (The
+          // `drag` option is about moving nodes with a mouse, and doesn't apply here.)
           panBy(dx, dy);
           // Smoothed pointer velocity, in pixels per millisecond, for the fling.
           velocity = [0.7 * velocity[0] + (0.3 * dx) / dt, 0.7 * velocity[1] + (0.3 * dy) / dt];
@@ -1030,34 +1100,27 @@ import {
       function onPointerUp(event) {
         if (!pointer || event.pointerId !== pointer.id) return;
         var p = localPoint(event);
-        var tap = !pointer.moved && event.timeStamp - pointer.startTime < 500;
+        var tap =
+          !pointer.moved && !pointer.stopsFling && event.timeStamp - pointer.startTime < 500;
         // A pause before letting go cancels the fling.
         if (event.timeStamp - pointer.lastTime > 80) velocity = [0, 0];
-        var openable = pointer.openable;
-        dragged = null;
-        syncPhysics();
+        // Letting go of a dragged node hands it back to the physics. Anything else leaves the
+        // physics settling as it was, so a tap on empty space doesn't stir the graph.
+        if (dragged) {
+          dragged = null;
+          syncPhysics();
+        }
         pointer = null;
         // A finger has no hover, so the focus lens lets go when it lifts.
         if (lensMode === "focus" && event.pointerType !== "mouse") {
           insideTarget = 0;
           pullTarget = 1;
         }
+        // A tap (or click) opens the node under it, with either lens, and does nothing else: the
+        // scroll lens is moved around by dragging.
         if (event.type === "pointerup" && tap) {
           var hit = pickNode(p);
-          if (lensMode === "focus") {
-            if (hit) openNode(hit.sim);
-          } else if (hit && hit.sim.id === openable) {
-            openNode(hit.sim);
-          } else if (hit) {
-            // Scroll lens: a tap brings the node into the lens (following it while the physics
-            // moves it), or else the spot tapped. Tapping the node in the lens opens it.
-            panTarget = hit.sim;
-            panArrived = false;
-          } else {
-            var w = screenToWorld(p[0], p[1]);
-            if (isFinite(w[0]) && isFinite(w[1])) panTarget = { x: w[0], y: w[1] };
-          }
-          if (panTarget) velocity = [0, 0];
+          if (hit) openNode(hit.sim);
         }
         if (lensMode === "scroll") {
           // The centre keeps its hover after the finger lifts, unless hover is off.
@@ -1066,12 +1129,9 @@ import {
           updateHoverInfo(null);
         }
         // Without hover, a mouse still resting on a node keeps the pointer cursor.
-        if (
-          (!enableHover || lensMode === "scroll") &&
-          event.pointerType !== "touch" &&
-          pickNode(p)
-        ) {
-          canvas.style.cursor = "pointer";
+        if ((!enableHover || lensMode === "scroll") && event.pointerType !== "touch") {
+          var under = cursorFor(pickNode(p));
+          if (under) canvas.style.cursor = under;
         }
         dirty = true;
       }
@@ -1281,6 +1341,295 @@ import {
         warm(PULL_ALPHA);
       }
 
+      // --- Directing: revealing nodes, a node following the mouse, pinned labels. ---
+
+      // Revealed nodes fade in over this many milliseconds.
+      var revealFade = director ? Math.max(0, numberOr(director.revealFade, 600)) : 0;
+      // Whether any node in play is still fading in.
+      var revealing = false;
+      // Reveal requests ({ ids, from }) waiting for the start of the next frame.
+      var pendingReveals = [];
+      // The node drawn towards the mouse (see `follow` in the handle), and how fast it may move,
+      // in screen pixels per second.
+      var followId = null;
+      var followSpeed = 0;
+      // Whether following moved a node this frame, so the node under the mouse may have changed.
+      var followMoved = false;
+
+      // The parent a reveal request names for node `id`: one ID for every node, or one per node
+      // in an object or a function.
+      function parentFrom(from, id) {
+        if (typeof from === "string") return from;
+        if (typeof from === "function") return from(id);
+        if (from && typeof from === "object") return from[id];
+        return null;
+      }
+
+      function placed(n) {
+        return !!n && isFinite(n.x) && isFinite(n.y);
+      }
+
+      // Where the nodes in play are centred, or null if none is placed yet.
+      function playCentroid() {
+        var sx = 0;
+        var sy = 0;
+        var count = 0;
+        for (var i = 0; i < nodes.length; i++) {
+          if (!placed(nodes[i])) continue;
+          sx += nodes[i].x;
+          sy += nodes[i].y;
+          count++;
+        }
+        return count > 0 ? [sx / count, sy / count] : null;
+      }
+
+      // Puts a newly revealed node right beside its parent, on the side facing away from the rest
+      // of the graph, so it buds off the parent and the physics pushes it out to its place. With no
+      // parent placed, beside a neighbour in play; with none of those, just outside the graph.
+      function placeRevealed(n, parentId) {
+        n.vx = 0;
+        n.vy = 0;
+        if (placed(n)) return;
+        var parent = parentId != null && isInPlay(parentId) ? simById.get(parentId) : null;
+        if (!placed(parent)) {
+          parent = null;
+          for (var i = 0; i < fullModel.links.length && !parent; i++) {
+            var l = fullModel.links[i];
+            var other = l.source === n ? l.target : l.target === n ? l.source : null;
+            if (other && isInPlay(other.id) && placed(other)) parent = other;
+          }
+        }
+        var centre = playCentroid();
+        var angle;
+        var x0;
+        var y0;
+        var gap;
+        if (parent) {
+          x0 = parent.x;
+          y0 = parent.y;
+          angle = centre ? Math.atan2(y0 - centre[1], x0 - centre[0]) : Math.random() * 2 * Math.PI;
+          if (!centre || Math.hypot(x0 - centre[0], y0 - centre[1]) < 1) {
+            angle = Math.random() * 2 * Math.PI;
+          }
+          angle += (Math.random() - 0.5) * (Math.PI / 1.5);
+          gap = parent.radius + n.radius + 4;
+        } else {
+          var b = graphBounds();
+          x0 = centre ? centre[0] : 0;
+          y0 = centre ? centre[1] : 0;
+          angle = Math.random() * 2 * Math.PI;
+          gap = isFinite(b.minX)
+            ? Math.hypot(b.maxX - b.minX, b.maxY - b.minY) / 2 + Math.max(baseLinkDistance, 30)
+            : Math.random() * 10;
+        }
+        n.x = x0 + Math.cos(angle) * gap;
+        n.y = y0 + Math.sin(angle) * gap;
+      }
+
+      // Swaps the simulation for one over the nodes in play now, keeping where every node is, how
+      // warm the physics was, and what is hovered, pinned or dragged.
+      function rebuildPlay() {
+        var alpha = simulation.alpha();
+        simulation.stop();
+        model = playModel();
+        nodes = model.nodes;
+        renderNodes = allRenderNodes.filter(function (n) {
+          return isInPlay(n.sim.id);
+        });
+        renderLinks = allRenderLinks.filter(function (l) {
+          return isInPlay(l.source.sim.id) && isInPlay(l.target.sim.id);
+        });
+        sceneInput.nodes = renderNodes;
+        sceneInput.links = renderLinks;
+        simulation = createSimulation(d3, model, simulationForces);
+        // Ticks are driven from the animation loop, as for the first simulation.
+        simulation.stop();
+        // Warm enough for the new nodes to find their places, without shaking up the rest.
+        simulation.alpha(Math.max(alpha, 0.3));
+        linkSpring = simulation.force("link");
+        restLengths = model.links.map(function () {
+          return baseLinkDistance;
+        });
+        nextRestLengths = restLengths.slice();
+        restAtBase = true;
+        // A node revealed next to the hovered one joins its highlighted neighbourhood.
+        activeIds = applyHover(renderNodes, renderLinks, hoveredNodeId);
+        spread = spreadFor(hoveredNode());
+        updateSpread();
+        syncPhysics();
+        cachedTargetFit = null;
+        pullStale = true;
+        dirty = true;
+      }
+
+      // Puts the nodes of every waiting reveal request in play, each placed by its parent, and
+      // starts them fading in. Runs at the start of a frame.
+      function applyReveals() {
+        if (pendingReveals.length === 0) return;
+        var requests = pendingReveals;
+        pendingReveals = [];
+        if (inPlay === null) return;
+        var added = 0;
+        for (var r = 0; r < requests.length; r++) {
+          var ids = requests[r].ids;
+          for (var i = 0; i < ids.length; i++) {
+            var id = ids[i];
+            var sim = simById.get(id);
+            if (!sim || inPlay.has(id)) continue;
+            placeRevealed(sim, parentFrom(requests[r].from, id));
+            inPlay.add(id);
+            var rn = renderById.get(id);
+            rn.reveal = revealFade > 0 ? 0 : 1;
+            rn.highlight = 0;
+            added++;
+          }
+        }
+        if (added === 0) return;
+        if (revealFade > 0) revealing = true;
+        rebuildPlay();
+      }
+
+      // Fades revealed nodes in; true while any still is.
+      function stepReveal(dt) {
+        if (!revealing) return false;
+        var step = revealFade > 0 ? dt / revealFade : 1;
+        var still = false;
+        for (var i = 0; i < renderNodes.length; i++) {
+          var n = renderNodes[i];
+          if (n.reveal >= 1) continue;
+          n.reveal = Math.min(1, n.reveal + step);
+          if (n.reveal < 1) still = true;
+        }
+        revealing = still;
+        return true;
+      }
+
+      // The node following holds still (fx/fy) between its steps, so the physics (the pull to the
+      // centre above all) can't drag it back; null when it holds none.
+      var followHeld = null;
+      function releaseFollow() {
+        // A hovered or dragged node keeps the pin that hovering or dragging gave it.
+        if (followHeld && followHeld !== pinned && followHeld !== dragged) {
+          followHeld.fx = null;
+          followHeld.fy = null;
+        }
+        followHeld = null;
+      }
+
+      // Moves the followed node towards the point under the mouse: easing in, at no more than
+      // `followSpeed` screen pixels a second. While it follows, the physics doesn't move it. A
+      // hovered or dragged node stays put, and with the mouse away the physics has it back.
+      function followMouse(dt) {
+        followMoved = false;
+        var n = followId !== null && isInPlay(followId) ? simById.get(followId) : null;
+        if (
+          !n ||
+          !placed(n) ||
+          !mousePoint ||
+          pointer ||
+          !(followSpeed > 0) ||
+          n === pinned ||
+          n === dragged
+        ) {
+          releaseFollow();
+          return;
+        }
+        if (followHeld !== n) releaseFollow();
+        followHeld = n;
+        var w = screenToWorld(mousePoint[0], mousePoint[1]);
+        var dx = w[0] - n.x;
+        var dy = w[1] - n.y;
+        var dist = Math.hypot(dx, dy);
+        n.fx = n.x;
+        n.fy = n.y;
+        if (!isFinite(dist) || dist < 0.5) return;
+        var ease = dist * (1 - Math.pow(0.96, dt / (1000 / 60)));
+        var cap = (followSpeed * dt) / 1000 / Math.max(fit.k, 1e-9);
+        var step = Math.min(dist, ease, cap);
+        n.x += (dx / dist) * step;
+        n.y += (dy / dist) * step;
+        n.fx = n.x;
+        n.fy = n.y;
+        followMoved = true;
+        cachedTargetFit = null;
+        pullStale = true;
+        dirty = true;
+        // Its neighbours in play are pulled along by their links.
+        for (var i = 0; i < renderLinks.length; i++) {
+          if (renderLinks[i].source.sim === n || renderLinks[i].target.sim === n) {
+            warm(0.05);
+            break;
+          }
+        }
+      }
+
+      // Hands the director its hover events, oldest first.
+      function notifyHovers() {
+        if (hoverEvents.length === 0) return;
+        var events = hoverEvents;
+        hoverEvents = [];
+        for (var i = 0; i < events.length; i++) {
+          try {
+            director.onHover(events[i]);
+          } catch (err) {
+            console.error("[Graph] Director error:", err);
+          }
+        }
+      }
+
+      // What a director can do with the graph once it is up (see the scripting API below).
+      var handle = {
+        /** Every node in the graph, in play or not: { id, text, tag, external }. */
+        nodes: function () {
+          return fullModel.nodes.map(function (n) {
+            return { id: n.id, text: n.text, tag: n.tag, external: n.external };
+          });
+        },
+        /** Every link in the graph as [source ID, target ID]. */
+        links: function () {
+          return fullModel.links.map(function (l) {
+            return [l.source.id, l.target.id];
+          });
+        },
+        /** Whether node `id` is in play (shown). */
+        isRevealed: function (id) {
+          return simById.has(id) && isInPlay(id);
+        },
+        /**
+         * Puts nodes in play at the start of the next frame, fading them in. `from` names the node
+         * each one buds off: one ID for all, or an object or function giving one per node.
+         */
+        reveal: function (ids, from) {
+          pendingReveals.push({ ids: [].concat(ids || []), from: from });
+          dirty = true;
+        },
+        /** Draws node `id` towards the mouse at up to `speed` screen pixels a second; null stops. */
+        follow: function (id, speed) {
+          followId = id == null ? null : id;
+          followSpeed = numberOr(speed, 120);
+          dirty = true;
+        },
+        /** Pins node `id`'s label on (true, or an amount from 0 to 1) or lets it go (false). */
+        pinLabel: function (id, on) {
+          var n = renderById.get(id);
+          if (!n) return;
+          n.labelPin = on === false ? 0 : typeof on === "number" ? clamp(on, 0, 1) : 1;
+          dirty = true;
+        },
+        /** Where each placed node in play is now, in world coordinates, by ID. */
+        positions: function () {
+          var out = {};
+          for (var i = 0; i < nodes.length; i++) {
+            if (placed(nodes[i])) out[nodes[i].id] = [nodes[i].x, nodes[i].y];
+          }
+          return out;
+        },
+        /** The ID of the hovered node, or null. */
+        hovered: function () {
+          return hoveredNodeId;
+        },
+      };
+
       // One loop: step the physics, place everything through the fit and lens, build the frame's
       // instance buffers and draw them, then update link rest lengths for the next step.
       var stopAnimation = false;
@@ -1290,6 +1639,14 @@ import {
         var dt = clamp((now || performance.now()) - lastTime, 0, 50);
         lastTime = now || performance.now();
 
+        if (director) {
+          // The director hears about hovers first, so the nodes it reveals in response come into
+          // play this frame.
+          notifyHovers();
+          applyReveals();
+          if (stepReveal(dt)) dirty = true;
+          followMouse(dt);
+        }
         if (stepView(dt)) {
           dirty = true;
           pullStale = true;
@@ -1343,17 +1700,27 @@ import {
 
         if (imagesStale) {
           imagesStale = false;
-          updateImageAtlas();
+          updateImages();
           dirty = true;
         }
         if (dirty || highlightFading) {
           dirty = false;
           projectNodes(renderNodes, fit, lens, lensEffect);
+          // Nodes still fading in after being revealed are drawn (and hit) only as far as they are.
+          for (var rv = 0; rv < renderNodes.length; rv++) {
+            var revealed = renderNodes[rv].reveal;
+            if (revealed < 1) renderNodes[rv].screen.visibility *= smoothstep(0, 1, revealed);
+          }
           // Nodes and the lens move under a resting mouse too, so check what it is over now. The
           // scroll lens's mouse rests at the centre, with the graph dragged and flung beneath it.
+          // A followed node reaching the mouse is hovered without the mouse moving.
           if (lensMode === "scroll") {
             if (centreHover && (enableHover || pointer)) updateHoverInfo(centreHoverId());
-          } else if (hoveredNodeId !== null && mousePoint && !pointer) {
+          } else if (
+            (hoveredNodeId !== null || (followMoved && enableHover)) &&
+            mousePoint &&
+            !pointer
+          ) {
             updateHoverInfo(hoverIdAt(mousePoint));
           }
           // Fade the highlight towards whatever is hovered now.
@@ -1373,6 +1740,13 @@ import {
         updateLinkPull();
 
         requestAnimationFrame(animate);
+      }
+      if (director && typeof director.attach === "function") {
+        try {
+          director.attach(handle);
+        } catch (err) {
+          console.error("[Graph] Director error:", err);
+        }
       }
       animate();
 
@@ -1579,5 +1953,28 @@ import {
     document.addEventListener("nav", handleNav);
     document.addEventListener("render", handleNav);
     document.addEventListener("themechange", rerenderAll);
+
+    // --- Scripting API: another plugin's script can draw a graph of its own and direct it. ---
+    //
+    // window.quartzGraph.render(container, slug, director) draws a graph into `container`, an
+    // element with a fixed size whose `data-cfg` holds the graph options (as the Graph component
+    // writes them), with `slug` (a simplified slug) as the current page. It resolves to a function
+    // that tears the graph down again; the caller handles navigation and theme changes. Every field
+    // of `director` is optional:
+    //   initial: string[]       node IDs in play at first (default: every node)
+    //   positions: {id: [x, y]} where to start nodes, in world coordinates
+    //   revealFade: number      ms a revealed node takes to fade in (default 600)
+    //   stableFit: boolean      keep the canvas-sized box round the origin in view (see above)
+    //   canOpen(id): boolean    whether clicking node `id` opens it (default: yes)
+    //   onHover(id | null)      called, at the start of a frame, whenever the hovered node changes
+    //   attach(handle)          called once before the first frame with the handle defined above
+    // The API is ready once d3 has loaded; "quartz-graph:ready" is dispatched on `document` then.
+    window.quartzGraph = {
+      version: 1,
+      render: function (container, slug, director) {
+        return renderGraph(container, slug, undefined, director || {});
+      },
+    };
+    document.dispatchEvent(new CustomEvent("quartz-graph:ready"));
   }
 })();

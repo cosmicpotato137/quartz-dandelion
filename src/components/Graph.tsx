@@ -19,8 +19,9 @@ export type { GraphDisplayOptions, GraphForceOptions };
 
 export interface D3Config {
   /**
-   * Drag nodes around with the "focus" lens, or the whole graph with the "scroll" lens (off, a tap
-   * still brings a node into it). A finger never drags a node.
+   * Let a mouse move nodes around, under the "focus" lens. Always off on touch screens: a finger
+   * (or pen) never moves a node. Unrelated to scrolling a graph on a touch screen by touch and
+   * drag, which always works, on the local and global graph alike.
    */
   drag: boolean;
   /** @deprecated Ignored: the graph is always fitted to the canvas, and the lens replaces zooming. */

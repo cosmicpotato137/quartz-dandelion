@@ -303,8 +303,9 @@ void main() {
 }`;
 
 // Nodes: an SDF disc or diamond with an optional stroke, antialiased in the shader. A node with an
-// image has its square of the image atlas mapped onto its bounding square, showing inside the
-// stroke over the fill colour, faded towards the fill as far as the node is dimmed.
+// image has its layer of the image array mapped onto its bounding square, so the image covers the
+// disc or diamond, centred on it. It shows inside the stroke over the fill colour, faded towards
+// the fill as far as the node is dimmed.
 export const NODE_VS = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 a_corner;
@@ -312,7 +313,7 @@ layout(location = 1) in vec4 a_shape;   // centre x, centre y, radius, kind
 layout(location = 2) in vec3 a_fill;
 layout(location = 3) in vec3 a_stroke;
 layout(location = 4) in vec3 a_style;   // stroke width, alpha, image dimming
-layout(location = 5) in vec4 a_image;   // image atlas rect u0, v0, u1, v1; all 0 without one
+layout(location = 5) in float a_image;  // image layer; -1 without one
 ${VIEW}
 uniform float u_aa;
 out vec2 v_local;
@@ -320,7 +321,7 @@ flat out vec2 v_shape;  // radius, kind
 flat out vec3 v_fill;
 flat out vec3 v_stroke;
 flat out vec3 v_style;
-flat out vec4 v_image;
+flat out float v_image;
 void main() {
   float extent = a_shape.z + 0.5 * a_style.x + 2.0 * u_aa;
   v_local = a_corner * extent;
@@ -334,14 +335,15 @@ void main() {
 
 export const NODE_FS = `#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 in vec2 v_local;
 flat in vec2 v_shape;
 flat in vec3 v_fill;
 flat in vec3 v_stroke;
 flat in vec3 v_style;
-flat in vec4 v_image;
+flat in float v_image;
 uniform float u_aa;
-uniform sampler2D u_images;  // image atlas, premultiplied
+uniform sampler2DArray u_images;  // one premultiplied image per layer
 out vec4 outColor;
 void main() {
   vec2 p = v_local;
@@ -352,12 +354,13 @@ void main() {
   float hw = 0.5 * v_style.x;
   float outer = clamp(0.5 - (d - hw) / u_aa, 0.0, 1.0);
   float inner = clamp(0.5 - (d + hw) / u_aa, 0.0, 1.0);
-  // Sampled before any discard or branch, so mipmapping sees every pixel of the quad.
-  vec2 uv = mix(v_image.xy, v_image.zw, clamp(p / max(r, 1e-3) * 0.5 + 0.5, 0.0, 1.0));
-  vec4 img = texture(u_images, uv);
+  // Sampled before any discard or branch, so mipmapping sees every pixel of the quad. The node's
+  // centre is the layer's centre.
+  vec2 uv = clamp(p / max(r, 1e-3) * 0.5 + 0.5, 0.0, 1.0);
+  vec4 img = texture(u_images, vec3(uv, max(v_image, 0.0)));
   if (outer <= 0.0) discard;
   vec3 fill = v_fill;
-  if (v_image.z > v_image.x) {
+  if (v_image >= 0.0) {
     fill = mix(img.rgb + v_fill * (1.0 - img.a), v_fill, v_style.z);
   }
   vec3 col = fill * inner + v_stroke * (outer - inner);

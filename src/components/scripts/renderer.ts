@@ -44,11 +44,17 @@ export interface Renderer {
   readonly organicSupported: boolean;
   /** Largest texture side the GPU allows, capped at 4096. */
   readonly maxTextureSize: number;
+  /** Most node images the GPU can hold (layers in a texture array), capped at 1024. */
+  readonly maxImageLayers: number;
   /** Called after a lost WebGL context comes back, so the caller can draw again. */
   onRestored: (() => void) | null;
   setLabelAtlas(source: TexImageSource): void;
-  /** The atlas of node images (see images.ts) that nodes' image rects point into. */
-  setImageAtlas(source: TexImageSource): void;
+  /**
+   * The node images (see images.ts), all `size` pixels square: layer i of the image array, which
+   * nodes' `imageLayer` points into, is `layers[i]`, or blank while it is null. Only layers that
+   * changed since the last call are uploaded.
+   */
+  setImages(size: number, layers: readonly (TexImageSource | null)[]): void;
   render(scene: Scene): void;
   destroy(): void;
 }
@@ -223,7 +229,7 @@ function setupResources(
       [2, 3, 4],
       [3, 3, 7],
       [4, 3, 10],
-      [5, 4, 13],
+      [5, 1, 13],
     ],
     ["u_aa", "u_images"],
   );
@@ -244,12 +250,12 @@ function setupResources(
   gl.bindTexture(gl.TEXTURE_2D, atlas);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
 
-  // Until an image atlas is set, a single blank texel that nodes without images never show.
+  // Until images are set, a single blank texel that nodes without images never show.
   const images = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, images);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, images);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
   // A canvas-sized render target.
   function target(format: number) {
@@ -405,30 +411,77 @@ export function createRenderer(
 
   let res: Resources | null = setupResources(gl, pixelWidth, pixelHeight, style);
   let atlasSource: TexImageSource | null = null;
-  let imageSource: TexImageSource | null = null;
+  // The node images, and how much of them the image array holds: its layer size and count, and
+  // which source each layer was last uploaded from.
+  let imageSize = 0;
+  let imageLayers: (TexImageSource | null)[] = [];
+  let uploaded: (TexImageSource | null)[] = [];
   let destroyed = false;
 
   function uploadAtlas() {
     if (!res || !atlasSource) return;
-    uploadTexture(res.atlas, atlasSource);
-  }
-
-  function uploadImages() {
-    if (!res || !imageSource) return;
-    uploadTexture(res.images, imageSource);
-  }
-
-  // Uploads a canvas premultiplied, with mipmaps for drawing it smaller.
-  function uploadTexture(texture: WebGLTexture, source: TexImageSource) {
-    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.bindTexture(gl.TEXTURE_2D, res.atlas);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlasSource);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    setSampling(gl.TEXTURE_2D);
+  }
+
+  // Mipmapped, so drawing smaller stays smooth, and clamped at the edges.
+  function setSampling(target: number) {
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+
+  // Uploads the image layers that changed since they were last uploaded, premultiplied, and
+  // rebuilds the mipmaps. Every layer has its own, so no image bleeds into another when drawn
+  // small. The array is reallocated (and every layer uploaded) when its size or count changes.
+  function uploadImages() {
+    if (!res || imageSize === 0 || imageLayers.length === 0) return;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, res.images);
+    // Blank layers start out transparent; generateMipmap below sizes the smaller levels.
+    let changed = uploaded.length !== imageLayers.length;
+    if (changed) {
+      gl.texImage3D(
+        gl.TEXTURE_2D_ARRAY,
+        0,
+        gl.RGBA,
+        imageSize,
+        imageSize,
+        imageLayers.length,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        null,
+      );
+      uploaded = imageLayers.map(() => null);
+    }
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    imageLayers.forEach((source, layer) => {
+      if (!source || source === uploaded[layer]) return;
+      gl.texSubImage3D(
+        gl.TEXTURE_2D_ARRAY,
+        0,
+        0,
+        0,
+        layer,
+        imageSize,
+        imageSize,
+        1,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        source,
+      );
+      uploaded[layer] = source;
+      changed = true;
+    });
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    if (!changed) return;
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    setSampling(gl.TEXTURE_2D_ARRAY);
   }
 
   function onLost(e: Event) {
@@ -440,6 +493,7 @@ export function createRenderer(
     if (destroyed) return;
     try {
       res = setupResources(gl, pixelWidth, pixelHeight, style);
+      uploaded = [];
       uploadAtlas();
       uploadImages();
       renderer.onRestored?.();
@@ -465,13 +519,16 @@ export function createRenderer(
       return !!res?.membrane;
     },
     maxTextureSize: Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE) as number),
+    maxImageLayers: Math.min(1024, gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) as number),
     onRestored: null,
     setLabelAtlas(source) {
       atlasSource = source;
       uploadAtlas();
     },
-    setImageAtlas(source) {
-      imageSource = source;
+    setImages(size, layers) {
+      if (size !== imageSize) uploaded = [];
+      imageSize = size;
+      imageLayers = layers.slice();
       uploadImages();
     },
     render(scene) {
@@ -641,7 +698,7 @@ export function createRenderer(
           useView(p);
           gl.uniform1f(p.u["u_aa"] ?? null, aa);
           gl.activeTexture(gl.TEXTURE0 + IMAGE_UNIT);
-          gl.bindTexture(gl.TEXTURE_2D, r.images);
+          gl.bindTexture(gl.TEXTURE_2D_ARRAY, r.images);
           gl.uniform1i(p.u["u_images"] ?? null, IMAGE_UNIT);
           gl.bindVertexArray(p.vao);
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, layer.nodes.count);

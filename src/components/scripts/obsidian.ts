@@ -37,7 +37,7 @@ export interface GraphDisplayOptions {
   /**
    * How the graph is fitted into the canvas. `"focus"` magnifies the area under the mouse;
    * `"scroll"` is the focus lens with the mouse held at the centre: drag the graph to move nodes
-   * into and out of the lens, tap a node to bring it in, and tap the node in the lens to open it.
+   * into and out of the lens, and tap a node to open it.
    * `"auto"` uses `"scroll"` on touch screens and `"focus"` otherwise.
    */
   lens: "auto" | "focus" | "scroll";
@@ -80,7 +80,7 @@ export interface GraphDisplayOptions {
    * node nears it, and text crossing it is cut off. 0 shows every label.
    */
   lensLabelRadius: number;
-  /** How gently the focus lens follows the mouse, and a tap on the scroll lens eases a node to the centre: 0 snaps, 0.95 drifts. */
+  /** How gently the focus lens follows the mouse: 0 snaps, 0.95 drifts. */
   lensSmoothing: number;
   /**
    * Focus lens: milliseconds to blend between the pull outside the graph and the lens inside it
@@ -103,6 +103,8 @@ export interface GraphDisplayOptions {
   /**
    * While hovering, how far the highlighted nodes move against the mouse, as a multiple of how far
    * it moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them.
+   * A mouse moving towards the middle of the canvas moves them less than one moving away: about
+   * the same near the middle, less and less towards the edges, and not at all at an edge.
    */
   hoverShift: number;
   /**

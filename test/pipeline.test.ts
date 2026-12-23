@@ -28,6 +28,7 @@ import {
   labelRange,
   lensStrength,
   project,
+  shiftAlong,
   unproject,
   visibility,
   type Lens,
@@ -433,6 +434,30 @@ describe("buildScene", () => {
     expect(buildScene(input).labels.count).toBe(2);
   });
 
+  it("draws a pinned label whatever the label opacity, hover and lens say", () => {
+    const input = setup();
+    const a = input.nodes[0]!;
+    a.screen.scale = 0.25; // shrunk away from the lens: no plain label at threshold 0
+    a.screen.labelRange = 0;
+    input.labelOpacity = 0;
+    applyHover(input.nodes, input.links, "c");
+    input.hoveredId = "c";
+    expect(buildScene(input).labels.count).toBe(0);
+    a.labelPin = 1;
+    const pinned = buildScene(input);
+    expect(pinned.labels.count).toBe(1);
+    // Fully opaque, and at least its plain size (12px high), though the node is drawn small.
+    expect(pinned.labels.data[8]).toBe(1);
+    expect(pinned.labels.data[3]).toBe(12);
+    // It fades with the node itself, and with the pin.
+    a.screen.visibility = 0.5;
+    expect(buildScene(input).labels.data[8]).toBe(0.5);
+    a.labelPin = 0.5;
+    expect(buildScene(input).labels.data[8]).toBe(0.25);
+    a.screen.visibility = 0;
+    expect(buildScene(input).labels.count).toBe(0);
+  });
+
   it("hands the renderer a circle to cut label text off at", () => {
     const input = setup();
     expect(buildScene(input).labelClip).toEqual([0, 0, 0]);
@@ -743,6 +768,34 @@ describe("travelling down a highlighted link", () => {
     expect(at(50, 50)).toBe("c");
     // Away from the hover, it is hovered as usual.
     expect(at(50, 50, null)).toBe("d");
+  });
+});
+
+describe("shiftAlong", () => {
+  it("counts a move away from the centre in full", () => {
+    expect(shiftAlong(10, 50, 100)).toBe(10);
+    expect(shiftAlong(-10, -95, 100)).toBe(-10);
+  });
+
+  it("counts a move towards the centre less the closer the mouse is to the edge", () => {
+    // About the same near the centre, less and less further out, nothing at the edge.
+    expect(shiftAlong(-10, 10, 100)).toBeCloseTo(-9.9);
+    expect(shiftAlong(-10, 50, 100)).toBeCloseTo(-7.5);
+    expect(shiftAlong(10, -90, 100)).toBeCloseTo(1.9);
+    expect(shiftAlong(-10, 100, 100)).toBeCloseTo(0);
+    expect(shiftAlong(-10, 140, 100)).toBeCloseTo(0);
+    // How much more moving out shifts the group than moving in: nothing at the centre, growing
+    // towards the edge.
+    const gap = (offset: number) =>
+      Math.abs(shiftAlong(10, offset, 100)) - Math.abs(shiftAlong(-10, offset, 100));
+    expect(gap(0)).toBe(0);
+    expect(gap(20)).toBeLessThan(gap(60));
+    expect(gap(60)).toBeLessThan(gap(99));
+  });
+
+  it("leaves a move at the centre, or along a canvas with no size, alone", () => {
+    expect(shiftAlong(-10, 0, 100)).toBe(-10);
+    expect(shiftAlong(-10, 5, 0)).toBe(-10);
   });
 });
 

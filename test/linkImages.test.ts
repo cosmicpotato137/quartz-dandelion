@@ -12,12 +12,18 @@ import {
   linkTarget,
   resolveImageSrc,
 } from "../src/emitter";
-import { coverSquare, imageCellSize, imageGrid } from "../src/components/scripts/images";
+import {
+  centredSquare,
+  coverSquare,
+  imageLayerSize,
+  opaqueBounds,
+} from "../src/components/scripts/images";
 import { buildGraphModel } from "../src/components/scripts/layout";
 import { nodeRadius } from "../src/components/scripts/obsidian";
 import {
   BACKGROUND,
   NODE_STRIDE,
+  SHAPE_DIAMOND,
   SHAPE_DISC,
   buildScene,
   type RenderNode,
@@ -197,28 +203,51 @@ describe("buildGraphModel with link images", () => {
   });
 });
 
-describe("image atlas layout", () => {
+describe("image layers", () => {
   it("crops images to their centred square", () => {
     expect(coverSquare(200, 100)).toEqual({ x: 50, y: 0, width: 100, height: 100 });
     expect(coverSquare(60, 90)).toEqual({ x: 0, y: 15, width: 60, height: 60 });
+    expect(centredSquare({ x: 10, y: 20, width: 30, height: 50 })).toEqual({
+      x: 10,
+      y: 30,
+      width: 30,
+      height: 30,
+    });
   });
 
-  it("lays images out in a square grid that fits the texture", () => {
-    expect(imageGrid(0, 128, 4096, 2)).toBeNull();
-    expect(imageGrid(5, 128, 4096, 2)).toEqual({ columns: 3, rows: 2, cell: 132 });
-    // 100 images of 256 would need 2600 pixels; a 1024 texture fits cells of 102.
-    expect(imageGrid(100, 256, 1024, 2)).toEqual({ columns: 10, rows: 10, cell: 102 });
+  it("finds the visible part of an image inside its transparent margin", () => {
+    // 6 x 4 pixels, transparent but for a 2 x 2 block off to one side and one faint pixel.
+    const w = 6;
+    const h = 4;
+    const data = new Uint8ClampedArray(w * h * 4);
+    const set = (x: number, y: number, a: number) => (data[(y * w + x) * 4 + 3] = a);
+    set(3, 1, 255);
+    set(4, 1, 255);
+    set(3, 2, 200);
+    set(4, 2, 255);
+    set(0, 0, 5);
+    expect(opaqueBounds(data, w, h)).toEqual({ x: 3, y: 1, width: 2, height: 2 });
+    // Off centre in the image, the picture is centred in its node once cropped to it.
+    expect(centredSquare(opaqueBounds(data, w, h)!)).toEqual({ x: 3, y: 1, width: 2, height: 2 });
+    expect(opaqueBounds(new Uint8ClampedArray(w * h * 4), w, h)).toBeNull();
+    const opaque = new Uint8ClampedArray(w * h * 4).fill(255);
+    expect(opaqueBounds(opaque, w, h)).toEqual({ x: 0, y: 0, width: w, height: h });
   });
 
-  it("sizes cells for the biggest image on screen", () => {
-    expect(imageCellSize(40, 2)).toBe(160);
-    expect(imageCellSize(5, 1)).toBe(32);
-    expect(imageCellSize(400, 2)).toBe(256);
+  it("sizes layers in powers of two for the biggest image on screen", () => {
+    expect(imageLayerSize(40, 2)).toBe(256);
+    expect(imageLayerSize(20, 2)).toBe(128);
+    expect(imageLayerSize(5, 1)).toBe(32);
+    expect(imageLayerSize(400, 2)).toBe(256);
+    // So many images that they would outgrow one 4096 x 4096 texture get smaller layers.
+    expect(imageLayerSize(400, 2, 256)).toBe(256);
+    expect(imageLayerSize(400, 2, 300)).toBe(128);
+    expect(imageLayerSize(400, 2, 100000)).toBe(32);
   });
 });
 
 describe("buildScene with image nodes", () => {
-  function node(id: string, x: number, image: RenderNode["image"]): RenderNode {
+  function node(id: string, x: number, image: RenderNode["imageLayer"]): RenderNode {
     return {
       sim: { id, x, y: 0, radius: 10 },
       screen: { x, y: 0, scale: 1, visibility: 1, labelRange: 1 },
@@ -227,7 +256,7 @@ describe("buildScene with image nodes", () => {
       stroke: [1, 0, 0],
       strokeFactor: 0.12,
       label: { u0: 0, v0: 0, u1: 0.5, v1: 0.1, w: 40, h: 12 },
-      image,
+      imageLayer: image,
       active: false,
     };
   }
@@ -255,23 +284,30 @@ describe("buildScene with image nodes", () => {
     };
   }
 
-  it("writes the image rect into the node record and draws no label for it", () => {
-    const rect = { u0: 0.25, v0: 0.5, u1: 0.5, v1: 0.75 };
-    const scene = buildScene(input([node("plain", 0, null), node("image", 50, rect)]));
+  it("writes the image layer into the node record and draws no label for it", () => {
+    const scene = buildScene(
+      input([node("plain", 0, null), node("image", 50, 3), node("first", 100, 0)]),
+    );
     const d = scene.layers[BACKGROUND].nodes.data;
-    expect(scene.layers[BACKGROUND].nodes.count).toBe(2);
-    expect(Array.from(d.subarray(13, 17))).toEqual([0, 0, 0, 0]);
-    expect(Array.from(d.subarray(NODE_STRIDE + 13, NODE_STRIDE + 17))).toEqual([
-      0.25, 0.5, 0.5, 0.75,
-    ]);
+    expect(scene.layers[BACKGROUND].nodes.count).toBe(3);
+    expect(d[13]).toBe(-1);
+    expect(d[NODE_STRIDE + 13]).toBe(3);
+    // Layer 0 is an image too.
+    expect(d[2 * NODE_STRIDE + 13]).toBe(0);
     // Only the plain node is labelled.
     expect(scene.labels.count).toBe(1);
     expect(scene.labels.data[0]).toBe(-20);
   });
 
+  it("keeps an external link's diamond under its image", () => {
+    const diamond = { ...node("https://example.com", 0, 1), shape: SHAPE_DIAMOND };
+    const d = buildScene(input([diamond])).layers[BACKGROUND].nodes.data;
+    expect(d[3]).toBe(SHAPE_DIAMOND);
+    expect(d[13]).toBe(1);
+  });
+
   it("dims an image node's image with the rest of the graph", () => {
-    const rect = { u0: 0, v0: 0, u1: 1, v1: 1 };
-    const nodes = [node("a", 0, rect), node("b", 50, null)];
+    const nodes = [node("a", 0, 0), node("b", 50, null)];
     const scene = buildScene({ ...input(nodes), hoveredId: "b", hoverAmount: 1 });
     const d = scene.layers[BACKGROUND].nodes.data;
     expect(d[0]).toBe(0);

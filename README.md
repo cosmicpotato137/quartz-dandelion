@@ -70,7 +70,7 @@ ExternalPlugin.Graph({
 
 ```typescript
 interface D3Config {
-  /** Drag nodes with the "focus" lens, or the whole graph with the "scroll" lens; a finger never drags a node */
+  /** Let a mouse move nodes under the "focus" lens; always off on touch screens (scrolling by touch and drag always works) */
   drag: boolean;
   /** Deprecated and ignored: the lens replaces zooming and panning */
   zoom: boolean;
@@ -247,9 +247,10 @@ hovered group's schedule once the node is held still.
 
 The physics comes to rest while you hover: by default the rest of the graph stops after about two seconds and the
 hovered group after about three, and nothing is recomputed until the hover changes. The hovered group still answers
-the mouse: as the mouse moves away from the middle of the graph, the highlighted nodes move the same distance the other
-way, so a neighbour comes to meet a mouse heading for it. Moving back towards the middle leaves them where they are, so
-they are never pushed out against the edge. With the `focus` lens, the hovered node's neighbours are also kept where the
+the mouse: as the mouse moves, the highlighted nodes move the same distance the other way, so a neighbour comes to meet
+a mouse heading for it. Moving towards the middle of the canvas shifts them less than moving away from it: near the
+middle the two are about the same, and the difference grows towards the edges, where moving inwards leaves them where
+they are, so they are never pushed out against the edge. With the `focus` lens, the hovered node's neighbours are also kept where the
 lens draws them at least their plain size: hover a node near the edge and its neighbours swing round to the open side
 instead of being squeezed against the rim and fading out. A hovered node keeps the hover while the pointer is on it, even if a neighbour drifts
 underneath, and also while the pointer stays within `hoverLinkSlack` pixels of one of its highlighted links. That lets you travel down a link: reaching the neighbour at the other end hovers it instead,
@@ -267,11 +268,12 @@ off every highlighted link ends the hover, which releases the pin and joins the 
   From the first touch on, the centre hovers like a resting mouse: whatever node the graph brings under it is
   highlighted, pinned and gathers its neighbours, and dragging along a highlighted link hands the hover to the
   neighbour at its end. The hovered node's neighbours are spread evenly round it, at least `lensSpread` pixels apart,
-  so a busy node's links can each be followed and its neighbours tapped. Tap a node to bring it into the lens (it eases to the centre, takes the
-  hover and stays there until the next touch), or tap empty space to bring that spot in. Tap the node already in the
-  lens to open it. With `hover: false`, the node at the centre is only highlighted while a finger is down, and its
-  neighbours aren't spread. With `drag: false`, the graph can't be dragged; tapping still brings nodes in. A finger
-  never drags a node, with either lens.
+  so a busy node's links can each be followed and its neighbours tapped. Dragging is the only way to move around: a
+  tap never moves the graph, and is kept for following links. Tapping a node opens its page (or its URL, for an
+  external link), wherever it is; tapping empty space does nothing. A touch that stops the graph gliding after a fling
+  only stops it. With `hover: false`, the node at the centre is only highlighted while a finger is down, and its
+  neighbours aren't spread. Scrolling by touch and drag works the same on the local and global graph, whatever the
+  `drag` option says: `drag` only lets a mouse move nodes, and a finger never moves a node, with either lens.
 
 `lens: "auto"` picks `scroll` when the main pointer is coarse (a touch screen) and `focus` otherwise. The global graph
 opens as a square, so the lens has as much room in every direction.
@@ -291,7 +293,7 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensInset`          | `24`     | Pixels between the canvas edge and the box nodes are confined to. Raise it if node edges still touch the border. Labels are also kept inside the canvas: they slide in from the sides and move above nodes near the bottom.                                                                                                                                                                                                                                                                                                     |
 | `lensHideScale`      | `0.9`    | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it's gone at two thirds of it (0.6 by default). Higher hides more of the rim; 0 never hides nodes. Hiding grows with `lensMagnification`, since a stronger lens squeezes the rim harder.                                                                                                                                                                                                                                              |
 | `lensLabelRadius`    | `160`    | No text is drawn more than this many pixels from the lens centre, ever: labels fade out as their node nears the edge of that circle, and any text crossing it is cut off. This holds while hovering and with the mouse away from the graph too (the circle stays where the lens last was). 0 shows every label.                                                                                                                                                                                                                 |
-| `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a tap on the `scroll` lens brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                                          |
+| `lensSmoothing`      | `0.7`    | `focus` only. How gently the lens follows the mouse and fades in and out: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                    |
 | `lensSpread`         | `44`     | `scroll` only. While a node is hovered, its neighbours are spread evenly round it in the order they already sit, at least this many pixels apart on screen: in one ring as close as that allows (but clear of the node), or in two staggered rings when one would crowd them. The rings reach no further than where the lens still draws nodes without fading them (see `lensHideScale`), unless the node itself is too big to leave a gap of room. Needs hover. 0 leaves the neighbours to the physics.                        |
 
@@ -312,14 +314,14 @@ plugins:
         hover: false
 ```
 
-| Setting                  | Default | What it does                                                                                                                                                                                                                                                                                       |
-| ------------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `display.hoverLinkSlack` | `14`    | Pixels the pointer may stray from one of the hovered node's highlighted links and keep the hover, so it can travel down the link to the neighbour at the other end, which then takes the hover. 0 keeps the hover only on the node.                                                                |
-| `display.hoverShift`     | `1`     | How far the highlighted nodes move against the mouse while hovering, as a multiple of how far the mouse moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them where they are. Only a mouse moving away from the middle of the graph shifts them.             |
-| `display.hoverFade`      | `250`   | Milliseconds the hover highlight takes to fade in and out: the hovered neighbourhood's link colours and labels, and the dimming of the rest of the graph. Moving straight from one node to another crossfades the two, so sweeping the mouse across the graph doesn't flicker. 0 switches at once. |
-| `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover starts before it eases to a stop. While a node is dragged, the whole graph follows `hoverFocusHold` instead.                                                                                                                         |
-| `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered or dragged node's neighbourhood keeps moving before it eases to a stop. Each move of a dragged node restarts the clock.                                                                                                                                                   |
-| `forces.hoverSettleFade` | `1000`  | Milliseconds either group takes to ease from moving to standing still. 0 stops it at once.                                                                                                                                                                                                         |
+| Setting                  | Default | What it does                                                                                                                                                                                                                                                                                         |
+| ------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `display.hoverLinkSlack` | `14`    | Pixels the pointer may stray from one of the hovered node's highlighted links and keep the hover, so it can travel down the link to the neighbour at the other end, which then takes the hover. 0 keeps the hover only on the node.                                                                  |
+| `display.hoverShift`     | `1`     | How far the highlighted nodes move against the mouse while hovering, as a multiple of how far the mouse moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them where they are. Moving towards the middle of the canvas shifts them less, the closer to an edge. |
+| `display.hoverFade`      | `250`   | Milliseconds the hover highlight takes to fade in and out: the hovered neighbourhood's link colours and labels, and the dimming of the rest of the graph. Moving straight from one node to another crossfades the two, so sweeping the mouse across the graph doesn't flicker. 0 switches at once.   |
+| `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover starts before it eases to a stop. While a node is dragged, the whole graph follows `hoverFocusHold` instead.                                                                                                                           |
+| `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered or dragged node's neighbourhood keeps moving before it eases to a stop. Each move of a dragged node restarts the clock.                                                                                                                                                     |
+| `forces.hoverSettleFade` | `1000`  | Milliseconds either group takes to ease from moving to standing still. 0 stops it at once.                                                                                                                                                                                                           |
 
 These existing settings also change how the lens looks:
 
@@ -384,8 +386,11 @@ A link with an image inside it turns the node it points to into that image. Both
 [![[logo.png]]](https://example.com)
 ```
 
-- The node shows the image cropped to a circle, in a ring of the node's usual colour (`--secondary` for the current
-  page and external links, `--tertiary` for visited pages, `--gray` otherwise), and has **no label**.
+- The node keeps its shape, a circle for a page or a diamond for an external link, and the image covers it, centred, in
+  a ring of the node's usual colour (`--secondary` for the current page and external links, `--tertiary` for visited
+  pages, `--gray` otherwise). It has **no label**.
+- The image is cropped to the centred square of its visible part: a transparent margin round the picture is trimmed
+  first, so a logo with padding still fills its node and sits in the middle of it.
 - Image nodes are `display.imageSize` times (2 by default) the size of a plain node with the same links, so the
   image can be made out.
 - When several links give one node an image, the first one found is used. The image belongs to the node, so it shows
@@ -475,11 +480,44 @@ Quartz's link crawler only records links between pages, so this plugin is also a
 external links and writes them to `/static/graphExternalLinks.json`, which the graph fetches when external link nodes are
 shown. The file isn't written when both graphs set `showExternalLinks: false`. It also writes
 `/static/graphLinkImages.json`, the image of each node a link with an image inside points to, unless both graphs set
-`showLinkImages: false`. The images are loaded in the browser and drawn into one texture atlas (`images.ts`), which the
-node shader samples.
+`showLinkImages: false`. The images are loaded in the browser, each cropped into a square layer of a texture array
+(`images.ts`) with its own mipmaps, which the node shader samples.
 
 > [!info]
 > Graph View requires the `ContentIndex` emitter plugin to be present in your Quartz configuration.
+
+## Scripting API
+
+Other plugins can draw a graph of their own with this plugin's renderer, and direct it: start with a few nodes,
+reveal the rest over time, react to hovers. [quartz-graph-intro](https://github.com/cosmicpotato137/quartz-graph-intro)
+uses it for an intro page. The API is ready once the graph script has loaded d3; it dispatches `quartz-graph:ready`
+on `document` then.
+
+```ts
+// `container`: an element with a fixed size, with the graph options (as for `localGraph`) in `data-cfg`.
+// `slug`: the simplified slug drawn as the current page. Resolves to a function that removes the graph again.
+const cleanup = await window.quartzGraph.render(container, "intro/hi", {
+  initial: ["intro/hi"], // node IDs (simplified slugs) shown at first; leave out to show every node
+  revealFade: 600, // ms a revealed node takes to fade in
+  stableFit: true, // keep the canvas-sized box round the origin in view, so a small graph isn't zoomed in on
+  canOpen: (id) => id !== "intro/hi", // whether clicking a node opens it
+  onHover: (id) => {}, // the hovered node changed (null: none); called at the start of a frame
+  attach: (graph) => {
+    // Called once, before the first frame.
+    graph.follow("intro/hi", 90); // draw a node towards the mouse, up to 90 screen px/s; follow(null) stops
+    graph.pinLabel("intro/hi", true); // always show a node's label (within lensLabelRadius)
+    graph.reveal(["about", "notes"], { about: "intro/hi" }); // fade nodes in, each budding off its parent
+    graph.nodes(); // every node: { id, text, tag, external }
+    graph.links(); // every link: [source, target]
+    graph.isRevealed("about");
+    graph.positions(); // { id: [x, y] } in world coordinates; pass back as `positions` to redraw in place
+    graph.hovered();
+  },
+});
+```
+
+The caller owns the container: the graph doesn't redraw it on navigation, a theme change or a resize. Without a
+director the local and global graphs behave exactly as before.
 
 ## Development
 
