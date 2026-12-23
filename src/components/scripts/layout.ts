@@ -470,14 +470,21 @@ export interface RingRoom {
   spacing: number;
   /** How many neighbours fit round a ring of radius `r` with room to spare as it looks with the hub in view. */
   fits(r: number): number;
+  /**
+   * Least radius for the next ring out from one of radius `r`, so the two stand apart as they look
+   * with the hub in view. Left out: `spacing` further out.
+   */
+  next?(r: number): number;
 }
 
 /**
  * Rings to spread `count` neighbours on. If they all fit round one ring within `shown`, that ring,
- * as small as fits them (but at least `inner`). Otherwise the first ring, at `shown`, takes as many
- * as fit round it, and the rest go on rings further out, out of sight until they are scrolled to:
- * the first past both `hidden` and a `spacing` beyond the ring inside it, each `spacing` further
- * out, with neighbours `spacing` apart round them.
+ * as small as fits them (but at least `inner`). Otherwise rings in view: one at `shown`, and inside
+ * it as many more as fit between it and `inner`, each as far in from the next as `next` asks (and
+ * at least `spacing`). They fill from the innermost out, each with as many as fit round it, so the
+ * neighbours stay as near the hub as they can. Any left over go on rings further out, out of sight
+ * until they are scrolled to: the first past both `hidden` and a `spacing` beyond `shown`, each
+ * `spacing` further out, with neighbours `spacing` apart round them.
  */
 export function planRings(count: number, room: RingRoom): Ring[] {
   const { inner, spacing } = room;
@@ -497,8 +504,32 @@ export function planRings(count: number, room: RingRoom): Ring[] {
     }
     return [{ radius: b, count }];
   }
-  const rings: Ring[] = [{ radius: shown, count: fits(shown) }];
-  let left = count - rings[0]!.count;
+  const next = (r: number) => {
+    const out = room.next ? room.next(r) : NaN;
+    return Math.max(r + spacing, Number.isFinite(out) ? out : 0);
+  };
+  // The rings in view, from `shown` inwards: each the furthest out whose next ring is still within
+  // the one outside it; `next` grows with the radius.
+  const inView = [shown];
+  for (;;) {
+    const outer = inView[inView.length - 1]!;
+    if (next(lo) > outer) break;
+    let a = lo;
+    let b = outer;
+    for (let i = 0; i < 30; i++) {
+      const mid = (a + b) / 2;
+      if (next(mid) <= outer) a = mid;
+      else b = mid;
+    }
+    inView.push(a);
+  }
+  const rings: Ring[] = [];
+  let left = count;
+  for (let i = inView.length - 1; i >= 0 && left > 0; i--) {
+    const n = Math.min(left, fits(inView[i]!));
+    rings.push({ radius: inView[i]!, count: n });
+    left -= n;
+  }
   let r = Math.max(shown + spacing, room.hidden || 0);
   while (left > 0) {
     const n = Math.min(left, Math.max(1, Math.floor((2 * Math.PI * r) / spacing)));

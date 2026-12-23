@@ -1319,7 +1319,7 @@ describe("hover isolation", () => {
     }
   });
 
-  it("plans one ring in view, then rings out of sight for the rest", () => {
+  it("plans rings in view, near the hub, then rings out of sight for the rest", () => {
     // As many fit round a ring as its circumference over 40, as on a flat screen.
     const room = {
       inner: 60,
@@ -1328,6 +1328,7 @@ describe("hover isolation", () => {
       spacing: 30,
       fits: (r: number) => (2 * Math.PI * r) / 40,
     };
+    const total = (rings: { count: number }[]) => rings.reduce((sum, ring) => sum + ring.count, 0);
     // Few: one ring, as small as fits them, but clear of the hub.
     expect(planRings(2, room)).toEqual([{ radius: 60, count: 2 }]);
     const one = planRings(20, room);
@@ -1335,21 +1336,29 @@ describe("hover isolation", () => {
     expect(one[0]!.count).toBe(20);
     expect(one[0]!.radius).toBeCloseTo((20 * 40) / (2 * Math.PI), 3);
     expect(room.fits(one[0]!.radius)).toBeGreaterThanOrEqual(20 - 1e-6);
-    // Too many to fit in view: the first ring, at the edge of what is shown, takes as many as fit
-    // there; the rest go out of sight, `spacing` apart round rings `spacing` apart.
+    // Too many for one ring in view: one at the edge of what is shown, and rings `spacing` apart
+    // inside it as far in as the hub allows, filled from the innermost out, each as full as fits.
+    const radii = (rings: { radius: number }[]) => rings.map((ring) => Math.round(ring.radius));
     const many = planRings(60, room);
-    expect(many[0]).toEqual({ radius: 200, count: Math.floor((2 * Math.PI * 200) / 40) });
-    expect(many[1]!.radius).toBe(300);
-    expect(many[1]!.count).toBe(60 - many[0]!.count);
-    expect((2 * Math.PI * many[1]!.radius) / many[1]!.count).toBeGreaterThanOrEqual(30);
-    // Out of sight past both `hidden` and a spacing beyond the first ring; rings fill outwards.
-    const crowded = planRings(200, { ...room, hidden: 0 });
-    expect(crowded[1]!.radius).toBe(230);
-    expect(crowded.reduce((sum, ring) => sum + ring.count, 0)).toBe(200);
-    for (let i = 2; i < crowded.length; i++) {
-      expect(crowded[i]!.radius - crowded[i - 1]!.radius).toBe(30);
-    }
-    for (const ring of crowded.slice(1)) {
+    expect(radii(many)).toEqual([80, 110, 140, 170]);
+    expect(many.map((ring) => ring.count)).toEqual([12, 17, 21, 10]);
+    // `next` sets how far apart rings in view are, but never less than `spacing`.
+    expect(radii(planRings(70, { ...room, next: (r: number) => r + 70 }))).toEqual([
+      60, 130, 200, 300,
+    ]);
+    expect(radii(planRings(60, { ...room, next: (r: number) => r + 1 }))).toEqual(radii(many));
+    // Only room for the ring at the edge: it takes as many as fit there.
+    expect(planRings(40, { ...room, next: (r: number) => r + 150 })[0]).toEqual({
+      radius: 200,
+      count: Math.floor(room.fits(200)),
+    });
+    // More than fit in view: the rest go out of sight, `spacing` apart round rings `spacing` apart,
+    // past both `hidden` and a spacing beyond the edge of what is shown.
+    const crowded = planRings(200, room);
+    expect(radii(crowded).slice(0, 7)).toEqual([80, 110, 140, 170, 200, 300, 330]);
+    expect(radii(planRings(200, { ...room, hidden: 0 }))[5]).toBe(230);
+    expect(total(crowded)).toBe(200);
+    for (const ring of crowded.slice(5)) {
       expect((2 * Math.PI * ring.radius) / ring.count).toBeGreaterThanOrEqual(30);
     }
     // No room between the hub and what is shown: the first ring sits clear of the hub anyway.

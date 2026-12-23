@@ -93,10 +93,10 @@ interface GraphDisplayOptions {
     lensTransition: number;
     /**
      * Scroll lens: the least gap, in pixels on screen, between the neighbours of the highlighted
-     * node, spread round it in their own order. As many as fit go on one ring, as small as the gap
-     * allows, within the part of the lens that draws them in full; the rest go on rings further
-     * out, out of sight until scrolled to, the gap apart wherever they are brought into the lens
-     * centre. 0 leaves them to the physics.
+     * node, spread round it in their own order on rings as close to it as the gap allows. As many
+     * as fit go on rings a gap apart within the part of the lens that draws them in full; any left
+     * over go on rings further out, out of sight until scrolled to, the gap apart wherever they are
+     * brought into the lens centre. 0 leaves them to the physics.
      */
     lensSpread: number;
     /**

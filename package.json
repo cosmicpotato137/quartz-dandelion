@@ -134,7 +134,7 @@
           "lensLabelRadius": 160,
           "lensSmoothing": 0.7,
           "lensTransition": 400,
-          "lensSpread": 44,
+          "lensSpread": 20,
           "hoverLinkSlack": 14,
           "hoverShift": 1,
           "hoverFade": 250
@@ -186,7 +186,7 @@
           "lensLabelRadius": 160,
           "lensSmoothing": 0.7,
           "lensTransition": 400,
-          "lensSpread": 44,
+          "lensSpread": 20,
           "hoverLinkSlack": 14,
           "hoverShift": 1,
           "hoverFade": 250

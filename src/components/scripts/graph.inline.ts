@@ -1359,11 +1359,12 @@ import {
 
       // Scroll lens: spreads the hovered (or selected) node's neighbours round it, so a busy node's
       // links can each be followed and its neighbours tapped. The node sits at the lens centre, and
-      // its neighbours go on rings round it (planRings), in the order they already sit. As many as
-      // fit with `lensSpread` pixels clear between them on screen go on the first ring, clear of
-      // the magnified node and no further out than the lens still draws them in full. The rest go
-      // on rings further out, out of sight until scrolled to, `lensSpread` pixels apart wherever
-      // they are brought into the lens centre. Null if there is nothing to spread.
+      // its neighbours go on rings round it (planRings), in the order they already sit, with
+      // `lensSpread` pixels clear between them on screen. The first ring is clear of the magnified
+      // node, and further rings follow a gap apart for as long as the lens still draws them in
+      // full. Any left over go on rings further out, out of sight until scrolled to, `lensSpread`
+      // pixels apart wherever they are brought into the lens centre. Null if there is nothing to
+      // spread.
       function spreadFor(hovered) {
         if (lensMode !== "scroll" || !(lensSpread > 0) || !hovered) return null;
         var neighbours = [];
@@ -1400,6 +1401,11 @@ import {
           fits: function (r) {
             var room = lensSpread + 2 * nr * lensScaleAt(r);
             return (2 * Math.PI * layoutToScreenRadius(r)) / room;
+          },
+          // A gap clear of the ring inside, on screen, as round each ring.
+          next: function (r) {
+            var out = layoutToScreenRadius(r) + lensSpread + 2 * nr * lensScaleAt(r);
+            return screenToLayoutRadius(out);
           },
         });
         if (rings.length === 0) return null;
