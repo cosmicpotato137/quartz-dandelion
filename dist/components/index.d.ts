@@ -80,6 +80,18 @@ interface GraphDisplayOptions {
      */
     lensTransition: number;
     /**
+     * Scroll lens: the least gap, in pixels on screen, between the neighbours of the node in the
+     * lens. They are spread evenly round it, in their own order, in one ring as small as the gap
+     * allows, or in two staggered rings when one would crowd them. 0 leaves them to the physics,
+     * as does turning hover off.
+     */
+    lensSpread: number;
+    /**
+     * Scroll lens: radius in pixels of the soft light marking the centre, where the lens hovers like
+     * a resting mouse. 0 hides it.
+     */
+    lensSpot: number;
+    /**
      * Pixels the pointer may stray from one of a hovered node's highlighted links and keep the
      * hover, so it can travel down the link to the neighbour at the other end. 0 keeps the hover
      * only while the pointer is on the node.
@@ -121,7 +133,10 @@ interface GraphForceOptions {
 }
 
 interface D3Config {
-    /** Drag nodes around (with the "focus" lens; the "scroll" lens drags the whole graph). */
+    /**
+     * Drag nodes around with the "focus" lens, or the whole graph with the "scroll" lens (off, a tap
+     * still brings a node into it). A finger never drags a node.
+     */
     drag: boolean;
     /** @deprecated Ignored: the graph is always fitted to the canvas, and the lens replaces zooming. */
     zoom: boolean;

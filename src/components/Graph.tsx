@@ -18,7 +18,10 @@ import {
 export type { GraphDisplayOptions, GraphForceOptions };
 
 export interface D3Config {
-  /** Drag nodes around (with the "focus" lens; the "scroll" lens drags the whole graph). */
+  /**
+   * Drag nodes around with the "focus" lens, or the whole graph with the "scroll" lens (off, a tap
+   * still brings a node into it). A finger never drags a node.
+   */
   drag: boolean;
   /** @deprecated Ignored: the graph is always fitted to the canvas, and the lens replaces zooming. */
   zoom: boolean;

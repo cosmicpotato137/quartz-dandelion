@@ -70,7 +70,7 @@ ExternalPlugin.Graph({
 
 ```typescript
 interface D3Config {
-  /** Drag nodes around (with the "focus" lens; the "scroll" lens drags the whole graph) */
+  /** Drag nodes with the "focus" lens, or the whole graph with the "scroll" lens; a finger never drags a node */
   drag: boolean;
   /** Deprecated and ignored: the lens replaces zooming and panning */
   zoom: boolean;
@@ -137,6 +137,10 @@ interface D3Config {
     lensSmoothing: number;
     /** Milliseconds to blend between the pull outside the graph and the lens inside it */
     lensTransition: number;
+    /** Scroll lens: least gap in pixels between the hovered node's neighbours, spread round it (0 = off) */
+    lensSpread: number;
+    /** Scroll lens: radius in pixels of the soft light marking the centre (0 = none) */
+    lensSpot: number;
     /** Pixels the pointer may stray from a hovered node's links and keep the hover (0 = node only) */
     hoverLinkSlack: number;
     /** How far highlighted nodes move against the mouse while hovering (0 to 4; 0 = not at all) */
@@ -253,16 +257,20 @@ off every highlighted link ends the hover, which releases the pin and joins the 
 - **`focus`** (default with a mouse) - as the mouse comes within `lensReach` pixels of the graph, the nodes drift
   towards it and those nearest the mouse grow, more the closer it gets. Once it's inside, the lens follows the pointer:
   the nodes under it grow and spread apart while the rest compress towards the edges. Crossing the edge crossfades
-  between the two over `lensTransition` milliseconds. Nodes can still be dragged.
+  between the two over `lensTransition` milliseconds. Nodes can still be dragged with a mouse.
 - **`scroll`** (default on touch screens) - the `focus` lens with the mouse resting in the middle of the canvas for
   good: the same fitted graph and the same magnification, centred on the middle of the graph. Dragging moves the graph
   underneath the lens, with momentum, so nodes slide into the lens and grow, then out of it again; the graph stops once
   its edge reaches the centre. Nodes dragged past the inset keep shrinking and fade out instead of piling up on the rim.
   From the first touch on, the centre hovers like a resting mouse: whatever node the graph brings under it is
   highlighted, pinned and gathers its neighbours, and dragging along a highlighted link hands the hover to the
-  neighbour at its end. Tap a node to bring it into the lens (it eases to the centre and takes the hover), or tap empty
-  space to bring that spot in. Tap the node already in the lens to open it. With `hover: false`, the node at the
-  centre is only highlighted while a finger is down.
+  neighbour at its end. A soft light marks the centre (`lensSpot`), breathing until the graph is first touched. The
+  hovered node's neighbours are spread evenly round it, at least `lensSpread` pixels apart, so a busy node's links can
+  each be followed and its neighbours tapped. Tap a node to bring it into the lens (it eases to the centre, takes the
+  hover and stays there until the next touch), or tap empty space to bring that spot in. Tap the node already in the
+  lens to open it. With `hover: false`, the node at the centre is only highlighted while a finger is down, and its
+  neighbours aren't spread. With `drag: false`, the graph can't be dragged; tapping still brings nodes in. A finger
+  never drags a node, with either lens.
 
 `lens: "auto"` picks `scroll` when the main pointer is coarse (a touch screen) and `focus` otherwise. The global graph
 opens as a square, so the lens has as much room in every direction.
@@ -284,6 +292,8 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensLabelRadius`    | `160`    | No text is drawn more than this many pixels from the lens centre, ever: labels fade out as their node nears the edge of that circle, and any text crossing it is cut off. This holds while hovering and with the mouse away from the graph too (the circle stays where the lens last was). 0 shows every label.                                                                                                                                                                                                                 |
 | `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a tap on the `scroll` lens brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                                          |
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                    |
+| `lensSpread`         | `44`     | `scroll` only. While a node is hovered, its neighbours are spread evenly round it in the order they already sit, at least this many pixels apart on screen: in one ring as close as that allows (but clear of the node), or in two staggered rings when one would crowd them. The rings reach no further than where the lens still draws nodes without fading them (see `lensHideScale`), unless the node itself is too big to leave a gap of room. Needs hover. 0 leaves the neighbours to the physics.                        |
+| `lensSpot`           | `32`     | `scroll` only. Radius in pixels of the soft light marking the centre, where the lens hovers like a resting mouse. It breathes until the graph is first touched and brightens while a finger is down. It takes the hover colour (`--tertiary`); set `--graph-lens-spot` to change it. 0 hides it.                                                                                                                                                                                                                                |
 
 ### Tuning hover
 

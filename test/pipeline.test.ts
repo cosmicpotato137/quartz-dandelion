@@ -10,8 +10,11 @@ import {
   groupedLinkStrengths,
   partitionedForce,
   pulledLinkDistance,
+  ringForce,
+  ringSlots,
   settleFactor,
   settleForce,
+  spreadRadii,
   type ContentDetails,
   type GraphLink,
   type GraphNode,
@@ -1238,6 +1241,134 @@ describe("hover isolation", () => {
       [new Set<string>(), [0, 0, 100, 100]],
     ] as [Set<string>, [number, number, number, number]][]) {
       force.setBounds(ids, box);
+      expect(force.outside()).toBe(false);
+    }
+  });
+
+  it("spreads neighbours in one ring, or two staggered ones once one is crowded", () => {
+    // Few: as small as the gap allows, but clear of the hub.
+    expect(spreadRadii(2, 40, 60, 200)).toEqual([60]);
+    expect(spreadRadii(20, 40, 60, 200)[0]).toBeCloseTo((20 * 40) / (2 * Math.PI));
+    // No room between the hub and the limit: the limit gives way.
+    expect(spreadRadii(2, 40, 80, 50)).toEqual([80]);
+    // Too many for one ring: every other one moves to an inner ring, placed so that the closest
+    // pair is further apart than on one ring.
+    const closest = (count: number, radii: number[]) => {
+      const step = (2 * Math.PI) / count;
+      const pts = Array.from({ length: count }, (_, i) => {
+        const r = radii[radii.length > 1 ? i % 2 : 0]!;
+        return [r * Math.cos(i * step), r * Math.sin(i * step)] as const;
+      });
+      let min = Infinity;
+      for (let i = 0; i < count; i++)
+        for (let j = i + 1; j < count; j++)
+          min = Math.min(min, Math.hypot(pts[i]![0] - pts[j]![0], pts[i]![1] - pts[j]![1]));
+      return min;
+    };
+    const two = spreadRadii(30, 40, 60, 120);
+    expect(two.length).toBe(2);
+    expect(two[0]).toBe(120);
+    expect(two[1]).toBeGreaterThanOrEqual(60);
+    expect(two[1]).toBeLessThan(120);
+    expect(closest(30, two)).toBeGreaterThan(closest(30, [120]) * 1.3);
+    // Nothing to spread, or no room.
+    expect(spreadRadii(0, 40, 60, 200)).toEqual([]);
+    expect(spreadRadii(5, 0, 60, 200)).toEqual([]);
+    expect(spreadRadii(5, 40, 0, 0)).toEqual([]);
+    expect(spreadRadii(5, 40, Number.NaN, 200)).toEqual([]);
+  });
+
+  it("gives each neighbour an evenly spaced place, in the order they sit around the hub", () => {
+    const hub = { x: 10, y: 10 };
+    // Bunched on the right, a little above and below; one on the left.
+    const around = (id: string, angle: number) => ({
+      ...node(id),
+      x: 10 + 50 * Math.cos(angle),
+      y: 10 + 50 * Math.sin(angle),
+    });
+    const ns = [around("a", 0.1), around("b", Math.PI), around("c", -0.1), around("d", 0.3)];
+    const slots = ringSlots(hub, ns, 1);
+    const angle = (id: string) => slots.get(id)!.angle;
+    const turn = (a: number) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    // Quarter turns apart, in the same order round the hub as before.
+    const order = ["b", "c", "a", "d"];
+    for (let i = 0; i < 4; i++) {
+      const next = order[(i + 1) % 4]!;
+      expect(turn(angle(next) - angle(order[i]!))).toBeCloseTo(Math.PI / 2);
+    }
+    // Turned to sit as close as it can to where they were: none moves more than a quarter turn.
+    for (const n of ns) {
+      const was = Math.atan2(n.y - 10, n.x - 10);
+      const moved = Math.abs(Math.atan2(Math.sin(angle(n.id) - was), Math.cos(angle(n.id) - was)));
+      expect(moved).toBeLessThan(Math.PI / 2);
+    }
+    expect([...slots.values()].every((s) => s.ring === 0)).toBe(true);
+    // Two rings: neighbours take turns.
+    const two = ringSlots(hub, ns, 2);
+    // Counted from the lowest angle (c), so c and a are on different rings.
+    expect(order.map((id) => two.get(id)!.ring)).toEqual([1, 0, 1, 0]);
+    // An odd number on two rings leaves a place empty, so the rings still alternate: c, a and d
+    // take three of four quarter turns.
+    const odd = ringSlots(hub, ns.slice(0, 1).concat(ns.slice(2)), 2);
+    expect(["c", "a", "d"].map((id) => odd.get(id)!.ring)).toEqual([0, 1, 0]);
+    expect(turn(odd.get("a")!.angle - odd.get("c")!.angle)).toBeCloseTo(Math.PI / 2);
+    expect(turn(odd.get("d")!.angle - odd.get("a")!.angle)).toBeCloseTo(Math.PI / 2);
+    expect(ringSlots(hub, [], 2).size).toBe(0);
+  });
+
+  it("draws spread neighbours to their places round the hub, leaving pinned ones", () => {
+    const at = (id: string, x: number, y: number, pinned = false): GraphNode => ({
+      ...node(id),
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      fx: pinned ? x : null,
+      fy: pinned ? y : null,
+    });
+    const hub = at("hub", 0, 0, true);
+    const a = at("a", 10, 0);
+    const b = at("b", 0, 0);
+    const pinnedB = at("pinned", 5, 5, true);
+    const rest = at("rest", 3, 3);
+    const force = ringForce(0.5);
+    force.initialize!([hub, a, b, pinnedB, rest], Math.random);
+
+    // No ring, no pull.
+    force(1);
+    expect(force.outside()).toBe(false);
+    expect([a.vx, a.vy]).toEqual([0, 0]);
+
+    const slots = new Map([
+      ["a", { angle: 0, ring: 0 }],
+      ["b", { angle: Math.PI / 2, ring: 1 }],
+      ["pinned", { angle: Math.PI, ring: 0 }],
+    ]);
+    force.setRing(hub, slots, [100, 50]);
+    expect(force.outside()).toBe(true);
+    // Not scaled by alpha, so it works once the physics has cooled.
+    force(0);
+    expect([a.vx, a.vy]).toEqual([45, 0]);
+    expect(b.vx).toBeCloseTo(0);
+    expect(b.vy).toBeCloseTo(25);
+    expect([hub.vx, pinnedB.vx, rest.vx, rest.vy]).toEqual([0, 0, 0, 0]);
+
+    // In place: nothing left to do, and the places follow the hub.
+    a.x = 100;
+    b.x = 0;
+    b.y = 50;
+    expect(force.outside(1e-9)).toBe(false);
+    hub.x = 20;
+    expect(force.outside(10)).toBe(true);
+
+    // No hub, no places, or a radius that isn't one turns it off.
+    for (const [h, s, r] of [
+      [null, slots, [100, 50]],
+      [hub, new Map(), [100, 50]],
+      [hub, slots, [Number.NaN, 50]],
+      [hub, slots, []],
+    ] as [GraphNode | null, Map<string, { angle: number; ring: number }>, number[]][]) {
+      force.setRing(h, s, r);
       expect(force.outside()).toBe(false);
     }
   });

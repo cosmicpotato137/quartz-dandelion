@@ -109,3 +109,46 @@
     display: inline;
   }
 }
+
+// Touch lens: a soft light under the canvas, marking the centre where the lens hovers. Until the
+// graph is first touched it breathes, to show where to look; while a finger is down it brightens.
+// Its colour is `--graph-lens-spot`, or the hover colour.
+.graph-lens-spot {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(closest-side, var(--graph-lens-spot, var(--tertiary)), transparent);
+  opacity: 0.25;
+  transform: translate(-50%, -50%);
+  transition:
+    opacity 0.3s ease,
+    transform 0.3s ease;
+  animation: graph-lens-spot-breathe 2.4s ease-in-out infinite;
+
+  &.touched {
+    animation: none;
+  }
+
+  &.active {
+    opacity: 0.4;
+    transform: translate(-50%, -50%) scale(1.15);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    transition: none;
+  }
+}
+
+@keyframes graph-lens-spot-breathe {
+  0%,
+  100% {
+    opacity: 0.15;
+    transform: translate(-50%, -50%) scale(0.85);
+  }
+
+  50% {
+    opacity: 0.35;
+    transform: translate(-50%, -50%) scale(1.1);
+  }
+}

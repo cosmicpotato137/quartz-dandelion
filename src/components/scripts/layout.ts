@@ -427,6 +427,151 @@ export function boundsForce(strength = 0.25): BoundsForce {
   return force;
 }
 
+/** A neighbour's place round the hovered node: the angle it sits at, and which ring (0 is outer). */
+export interface RingSlot {
+  angle: number;
+  ring: number;
+}
+
+/**
+ * On-screen radii for spreading `count` neighbours round a node with at least `gap` pixels
+ * between them, between `minRadius` and `maxRadius` from it. One ring if that fits, as small as
+ * the gap allows. Otherwise the outer ring sits at `maxRadius` with every other neighbour, and the
+ * rest go on an inner ring placed so that the closest pair, along it or across to the outer ring,
+ * is as far apart as it can be; or all on the outer ring, if that is roomier still. An odd number
+ * on two rings leaves one place empty, as `ringSlots` does, so the rings alternate all the way.
+ */
+export function spreadRadii(
+  count: number,
+  gap: number,
+  minRadius: number,
+  maxRadius: number,
+): number[] {
+  if (!(gap > 0) || !(count >= 1) || !Number.isFinite(minRadius + maxRadius)) return [];
+  const lo = Math.max(minRadius, 0);
+  const hi = Math.max(maxRadius, lo);
+  if (!(hi > 0)) return [];
+  const needed = (count * gap) / (2 * Math.PI);
+  if (needed <= hi || count < 4) return [clamp(needed, lo, hi)];
+  // Neighbours next to each other are a step apart, on different rings; on the same ring, two.
+  const step = (2 * Math.PI) / (count + (count % 2));
+  let best = hi;
+  let bestGap = 2 * hi * Math.sin(Math.PI / count);
+  for (let i = 0; i < 32; i++) {
+    const r = lo + ((hi - lo) * i) / 32;
+    const along = 2 * r * Math.sin(step);
+    const across = Math.hypot(hi - r * Math.cos(step), r * Math.sin(step));
+    const g = Math.min(along, across);
+    if (g > bestGap) {
+      bestGap = g;
+      best = r;
+    }
+  }
+  return best < hi ? [hi, best] : [hi];
+}
+
+/**
+ * Evenly spaced places round `hub` for `neighbours`, in the order they already sit around it and
+ * turned to where they are, so each moves as little as it can. With two rings, neighbours take
+ * turns between them, and an odd number leaves one place empty so no two next to each other
+ * share a ring.
+ */
+export function ringSlots(
+  hub: { x?: number; y?: number },
+  neighbours: GraphNode[],
+  rings: number,
+): Map<string, RingSlot> {
+  const slots = new Map<string, RingSlot>();
+  const n = neighbours.length;
+  if (n === 0) return slots;
+  const hx = hub.x ?? 0;
+  const hy = hub.y ?? 0;
+  const around = neighbours
+    .map((node) => ({ id: node.id, theta: Math.atan2((node.y ?? 0) - hy, (node.x ?? 0) - hx) }))
+    .sort((a, b) => a.theta - b.theta);
+  const step = (2 * Math.PI) / (rings > 1 ? n + (n % 2) : n);
+  // Turn the slots by the circular mean of how far each neighbour is from its own.
+  let sx = 0;
+  let sy = 0;
+  around.forEach((a, i) => {
+    sx += Math.cos(a.theta - i * step);
+    sy += Math.sin(a.theta - i * step);
+  });
+  const start = Math.hypot(sx, sy) > 1e-9 ? Math.atan2(sy, sx) : 0;
+  around.forEach((a, i) => {
+    slots.set(a.id, { angle: start + i * step, ring: rings > 1 ? i % 2 : 0 });
+  });
+  return slots;
+}
+
+/** Spreads the hovered node's neighbours evenly round it. */
+export interface RingForce extends Force {
+  /**
+   * Draw each node in `slots` towards its place round `hub`, `radii[slot.ring]` world units away.
+   * No hub or no slots spreads nothing.
+   */
+  setRing(hub: GraphNode | null, slots: Map<string, RingSlot> | null, radii: number[]): void;
+  /** Whether any node is further than `tolerance` from its place. */
+  outside(tolerance?: number): boolean;
+}
+
+/**
+ * Pulls each spread node towards its place by `strength` of the distance per tick. Like
+ * `boundsForce`, it isn't scaled by alpha and runs after `settleForce`, so the ring still forms
+ * once the rest of the physics has stopped. Pinned nodes are left where they are.
+ */
+export function ringForce(strength = 0.1): RingForce {
+  let nodes: GraphNode[] = [];
+  let hub: GraphNode | null = null;
+  let slots: Map<string, RingSlot> | null = null;
+  let radii: number[] = [];
+  // How far the node last passed to `offset` is from its place; reused, as it runs every tick.
+  const off: [number, number] = [0, 0];
+
+  const offset = (node: GraphNode): [number, number] => {
+    off[0] = 0;
+    off[1] = 0;
+    const slot = hub && slots && node.fx == null ? slots.get(node.id) : undefined;
+    if (!slot || !hub) return off;
+    const r = radii[slot.ring] ?? radii[0] ?? 0;
+    off[0] = (hub.x ?? 0) + Math.cos(slot.angle) * r - (node.x ?? 0);
+    off[1] = (hub.y ?? 0) + Math.sin(slot.angle) * r - (node.y ?? 0);
+    return off;
+  };
+
+  const force = ((_alpha: number) => {
+    if (!hub || !slots) return;
+    for (const node of nodes) {
+      const [dx, dy] = offset(node);
+      if (dx !== 0) node.vx = (node.vx ?? 0) + dx * strength;
+      if (dy !== 0) node.vy = (node.vy ?? 0) + dy * strength;
+    }
+  }) as RingForce;
+  force.initialize = (all) => {
+    nodes = all;
+  };
+  force.setRing = (nextHub, nextSlots, nextRadii) => {
+    const ok =
+      nextHub &&
+      nextSlots &&
+      nextSlots.size > 0 &&
+      nextRadii.length > 0 &&
+      nextRadii.every((r) => Number.isFinite(r) && r >= 0);
+    hub = ok ? nextHub : null;
+    slots = ok ? nextSlots : null;
+    radii = ok ? nextRadii : [];
+  };
+  force.outside = (tolerance = 0) => {
+    if (!hub || !slots) return false;
+    for (const node of nodes) {
+      const [dx, dy] = offset(node);
+      if (Math.hypot(dx, dy) > tolerance) return true;
+    }
+    return false;
+  };
+  return force;
+}
+
 /**
  * Same forces as Obsidian's graph worker: x/y pull towards the centre, many-body repulsion between
  * every node, link springs scaled from d3's degree-based default, and collision.
@@ -447,6 +592,9 @@ export function boundsForce(strength = 0.25): BoundsForce {
  *
  * `simulation.focusBounds(box)` keeps the hovered neighbourhood inside a world-space box (see
  * `boundsForce`), and `simulation.focusOutOfBounds(tolerance)` says whether any of it is outside.
+ *
+ * `simulation.focusRing(hub, slots, radii)` spreads the hovered node's neighbours evenly round it
+ * (see `ringForce`), and `simulation.focusOffRing(tolerance)` says whether any is out of place.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createSimulation(d3: any, model: GraphModel, forces: SimulationForces) {
@@ -464,13 +612,14 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     d3.forceCollide((d: GraphNode) => Math.max(60, d.radius)).strength(0.5),
   );
   const settle = settleForce();
+  const ring = ringForce();
   const bounds = boundsForce();
   let box: Box | null = null;
   // The IDs the forces are currently split around (empty: not split).
   let split = new Set<string>();
 
   // d3 runs forces in the order they were added, so settling goes after the forces it damps, and
-  // the bounds after that, so they still apply once a group has been settled.
+  // the ring and bounds after that, so they still apply once a group has been settled.
   const simulation = d3
     .forceSimulation(model.nodes)
     .force("charge", charge)
@@ -478,6 +627,7 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     .force("link", linkSpring)
     .force("collide", collide)
     .force("settle", settle)
+    .force("ring", ring)
     .force("bounds", bounds);
 
   /** Takes ownership of `focusIds`: the caller must not change the set afterwards. */
@@ -511,5 +661,13 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     bounds.setBounds(focus, box);
   };
   simulation.focusOutOfBounds = (tolerance = 0) => bounds.outside(tolerance);
+  simulation.focusRing = (
+    hub: GraphNode | null,
+    slots: Map<string, RingSlot> | null,
+    radii: number[],
+  ) => {
+    ring.setRing(hub, slots, radii);
+  };
+  simulation.focusOffRing = (tolerance = 0) => ring.outside(tolerance);
   return simulation;
 }
