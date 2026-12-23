@@ -4,17 +4,18 @@
 //
 // Points are mapped along the ray from the lens centre: a point's distance from the centre, as a
 // fraction x of the distance B from the centre to the canvas edge in that direction, moves to
-// f(x) * B. Because f(x) < 1 the rim is never crossed, and each node is scaled by how much the
-// map stretches space where it sits: sqrt(radial stretch f'(x) * tangential stretch f(x)/x).
+// f(x) * B. With the "focus" lens f(x) <= 1, so the rim is never crossed. Each node is scaled by
+// how much the map stretches space where it sits: sqrt(radial stretch f'(x) * tangential stretch f(x)/x).
 //
 // - "focus" (desktop): a Sarkar-Brown fisheye, f(x) = (m x) / ((m - 1) x + 1) for x in 0..1. It
 //   follows the mouse; the layout is fitted to the canvas, so the rim stays put while the area
 //   under the pointer is magnified m times. With m below 1 the same map runs in reverse: space is
 //   drawn in towards the centre, which pulls the graph towards a mouse approaching from outside.
 //   Nodes grow by the inverse of the centre contraction, easing back to normal size at the far rim.
-// - "scroll" (touch): f(x) = tanh(m x) for any x, around the canvas centre. The layout is bigger
-//   than the canvas and is dragged underneath the lens; the whole plane squeezes into the canvas,
-//   and nodes far from the centre shrink until they vanish, like the Apple Watch app grid.
+// - "scroll" (touch): the same fisheye, held at the canvas centre as if the mouse never left it.
+//   The layout is fitted as for "focus" but dragged underneath the lens, so parts of it pass the
+//   margin: there the map carries on past x = 1, rising towards m / (m - 1), and the nodes, already
+//   shrunk to 1 / sqrt(m) of their size at the margin, keep shrinking out of sight.
 
 import { clamp, lerp, smoothstep } from "./math";
 
@@ -143,9 +144,8 @@ export function project(
       out.scale = lerp(out.scale, focusScale(mix.m, x, fm), mix.a);
     }
   } else {
-    f = Math.tanh(m * x);
-    const fPrime = m * (1 - f * f);
-    out.scale = Math.sqrt(fPrime * (f / x));
+    f = focusF(m, x);
+    out.scale = focusScale(m, x, f);
   }
   out.x = lens.cx + nx * f * b;
   out.y = lens.cy + ny * f * b;
@@ -180,8 +180,10 @@ export function unproject(lens: Lens, sx: number, sy: number): [number, number] 
     const f = Math.min(r / b, 1);
     x = f / (m - (m - 1) * f);
   } else {
-    const f = Math.min(r / b, 1 - 1e-9);
-    x = Math.atanh(f) / m;
+    // Past the margin the map approaches m / (m - 1) and never reaches it.
+    const limit = m > 1 ? (m / (m - 1)) * (1 - 1e-9) : Infinity;
+    const f = Math.min(r / b, limit);
+    x = f / (m - (m - 1) * f);
   }
   return [lens.cx + nx * x * b, lens.cy + ny * x * b];
 }

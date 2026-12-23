@@ -433,7 +433,6 @@ import {
 
       var renderNodes = [];
       var renderById = new Map();
-      var currentNode = null;
       for (var i = 0; i < nodes.length; i++) {
         var node = nodes[i];
         var color =
@@ -457,7 +456,6 @@ import {
         };
         renderNodes.push(renderNode);
         renderById.set(node.id, renderNode);
-        if (node.id === slug) currentNode = node;
       }
       // Radii never change, so the largest one is fixed too.
       var maxRadius = 0;
@@ -511,10 +509,13 @@ import {
       var restAtBase = true;
       var fit = { k: 1, x: width / 2, y: height / 2 };
       var firstFrame = true;
-      // Scroll lens: the world point at the centre. Null follows the current page (or the middle of
-      // the graph) until the user drags.
+      // Scroll lens: the world point at the centre. Null follows the middle of the graph, as the
+      // focus lens shows it with the mouse at the centre, until the user drags or a node is hovered.
       var scrollFocus = null;
       var velocity = [0, 0];
+      // Scroll lens: where a tap sends the view, eased to the centre by stepView: a node (followed
+      // as it moves) or a world point. Null when not heading anywhere.
+      var panTarget = null;
 
       function graphBounds() {
         var b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
@@ -529,7 +530,6 @@ import {
       }
 
       function defaultScrollFocus() {
-        if (currentNode && isFinite(currentNode.x)) return [currentNode.x, currentNode.y];
         var b = graphBounds();
         return isFinite(b.minX) ? [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2] : [0, 0];
       }
@@ -552,32 +552,17 @@ import {
       function computeTargetFit() {
         var b = graphBounds();
         if (!isFinite(b.minX)) return { k: 1, x: width / 2, y: height / 2 };
-        if (lensMode === "focus") {
-          // The whole graph fits inside the inset box; the lens only rearranges it. Fit the node
-          // centres first, then again leaving room for the nodes drawn at that size.
-          var k = fitInside(b, 0);
-          k = fitInside(b, maxRadius * layoutNodeScale(k));
-          return {
-            k: k,
-            x: width / 2 - (k * (b.minX + b.maxX)) / 2,
-            y: height / 2 - (k * (b.minY + b.maxY)) / 2,
-          };
-        }
-        // Scroll lens: size the layout so an average link spans about a quarter of the canvas at
-        // the centre. Bigger graphs extend past the edges, and are dragged into view.
-        var total = 0;
-        for (var i = 0; i < model.links.length; i++) {
-          var l = model.links[i];
-          total += Math.hypot(l.target.x - l.source.x, l.target.y - l.source.y);
-        }
-        var mean = model.links.length > 0 ? total / model.links.length : 100;
-        var ks = clamp(
-          ((0.25 * Math.min(width, height)) / (magnification * Math.max(mean, 1))) * scale,
-          MIN_ZOOM,
-          MAX_ZOOM,
-        );
-        var f = scrollFocus || defaultScrollFocus();
-        return { k: ks, x: width / 2 - ks * f[0], y: height / 2 - ks * f[1] };
+        // The whole graph fits inside the inset box; the lens only rearranges it. Fit the node
+        // centres first, then again leaving room for the nodes drawn at that size. The scroll lens
+        // fits the same way, then puts its focus at the centre: until it's dragged, exactly what
+        // the focus lens shows with the mouse in the middle.
+        var k = fitInside(b, 0);
+        k = fitInside(b, maxRadius * layoutNodeScale(k));
+        var f =
+          lensMode === "scroll" && scrollFocus
+            ? scrollFocus
+            : [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2];
+        return { k: k, x: width / 2 - k * f[0], y: height / 2 - k * f[1] };
       }
 
       /** Eases the fit and the lens towards their targets; true if anything moved. */
@@ -589,30 +574,38 @@ import {
         // in and out at the same pace.
         var step = firstFrame ? 1 : dt / lensTransition;
         var moved = false;
+        var ease = 0.15;
         if (firstFrame) {
           fit = targetFit();
           moved = true;
+        } else if (lensMode === "scroll") {
+          // A tap eases its target to the centre; dragging cancels it.
+          if (panTarget && !pointer) {
+            var from = scrollFocus || defaultScrollFocus();
+            var to = clampFocus([panTarget.x, panTarget.y]);
+            var fx = lerp(from[0], to[0], e);
+            var fy = lerp(from[1], to[1], e);
+            if (Math.hypot(to[0] - fx, to[1] - fy) * fit.k * magnification < 0.5) {
+              fx = to[0];
+              fy = to[1];
+              // A tapped node that has arrived takes the hover, even from a node whose links the
+              // centre is still near (see hoverTarget).
+              if (panTarget.id !== undefined && enableHover) updateHoverInfo(panTarget.id);
+              panTarget = null;
+            }
+            scrollFocus = [fx, fy];
+          }
+          // The scale follows the fit even while hovering, since the lens never leaves the centre
+          // for it to zoom away from. The centre tracks the focus exactly, so dragging never lags.
+          var ks = lerp(fit.k, targetFit().k, ease);
+          var f = scrollFocus || defaultScrollFocus();
+          moved = setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1]);
         } else if (dragged || hoveredNodeId !== null) {
           // Hold the fit while dragging or hovering, so focus forces don't zoom the node back out.
         } else {
-          // In scroll mode the centre tracks the focus exactly, so dragging never lags.
-          var ease = 0.15;
           var target = targetFit();
           var k = lerp(fit.k, target.k, ease);
-          var nx, ny;
-          if (lensMode === "scroll") {
-            var f = scrollFocus || defaultScrollFocus();
-            nx = width / 2 - k * f[0];
-            ny = height / 2 - k * f[1];
-          } else {
-            nx = lerp(fit.x, target.x, ease);
-            ny = lerp(fit.y, target.y, ease);
-          }
-          moved =
-            Math.abs(k - fit.k) > fit.k * 1e-4 ||
-            Math.abs(nx - fit.x) > 0.01 ||
-            Math.abs(ny - fit.y) > 0.01;
-          fit = { k: k, x: nx, y: ny };
+          moved = setFit(k, lerp(fit.x, target.x, ease), lerp(fit.y, target.y, ease));
         }
 
         if (lensMode === "focus") {
@@ -656,11 +649,34 @@ import {
         return moved;
       }
 
-      /** Scroll lens: moves the graph by a screen-space delta, one to one at the centre. */
+      /** Sets the fit; true if it changed noticeably. */
+      function setFit(k, x, y) {
+        var changed =
+          Math.abs(k - fit.k) > fit.k * 1e-4 ||
+          Math.abs(x - fit.x) > 0.01 ||
+          Math.abs(y - fit.y) > 0.01;
+        fit = { k: k, x: x, y: y };
+        return changed;
+      }
+
+      /** Scroll lens: keeps a world point inside the graph's bounds, so it can't be lost. */
+      function clampFocus(f) {
+        var b = graphBounds();
+        if (!isFinite(b.minX)) return f;
+        return [clamp(f[0], b.minX, b.maxX), clamp(f[1], b.minY, b.maxY)];
+      }
+
+      /**
+       * Scroll lens: moves the graph by a screen-space delta, one to one at the centre, as far as
+       * the edge of the graph reaching the centre. A fling stops against that edge.
+       */
       function panBy(dx, dy) {
         if (!scrollFocus) scrollFocus = defaultScrollFocus();
         var perPixel = 1 / (fit.k * magnification);
-        scrollFocus = [scrollFocus[0] - dx * perPixel, scrollFocus[1] - dy * perPixel];
+        var next = [scrollFocus[0] - dx * perPixel, scrollFocus[1] - dy * perPixel];
+        scrollFocus = clampFocus(next);
+        if (scrollFocus[0] !== next[0]) velocity[0] = 0;
+        if (scrollFocus[1] !== next[1]) velocity[1] = 0;
       }
 
       /** The world point shown at a screen point. */
@@ -676,6 +692,10 @@ import {
       var pointer = null;
       // The node being dragged with the focus lens.
       var dragged = null;
+      // Scroll lens: the centre of the canvas works as a mouse resting there, hovering whatever the
+      // graph brings under it, from the first touch on (a resting mouse doesn't start a hover
+      // either). With hover off, only while a finger is down.
+      var centreHover = false;
       // The node syncPhysics last pinned.
       var pinned = null;
       // The hovered node and its direct neighbours, from applyHover; empty when nothing is hovered.
@@ -742,10 +762,14 @@ import {
           hovered && isFinite(hovered.sim.x) && isFinite(hovered.sim.y)
             ? [hovered.sim.x, hovered.sim.y]
             : null;
+        // The scroll lens hovers at the centre, wherever the mouse is: hold that spot still.
+        if (lensMode === "scroll" && newHoveredId !== null && !scrollFocus) {
+          scrollFocus = defaultScrollFocus();
+        }
         syncPhysics();
         warm(0.2);
         pullStale = true;
-        canvas.style.cursor = newHoveredId !== null ? "pointer" : "";
+        if (lensMode === "focus") canvas.style.cursor = newHoveredId !== null ? "pointer" : "";
         dirty = true;
       }
 
@@ -810,6 +834,11 @@ import {
         return hit ? hit.sim.id : null;
       }
 
+      // Scroll lens: the node that would be hovered at the centre now.
+      function centreHoverId() {
+        return hoverIdAt([lens.cx, lens.cy]);
+      }
+
       function onPointerDown(event) {
         if (pointer || (event.pointerType === "mouse" && event.button !== 0)) return;
         var p = localPoint(event);
@@ -823,6 +852,9 @@ import {
           lastTime: event.timeStamp,
           startTime: event.timeStamp,
           moved: false,
+          // Scroll lens: the node in the lens, which a tap opens rather than brings in. Only one
+          // already shown as hovered, so the first touch never opens a page.
+          openable: lensMode !== "scroll" ? null : enableHover ? hoveredNodeId : centreHoverId(),
         };
         velocity = [0, 0];
         if (canvas.setPointerCapture) {
@@ -841,8 +873,13 @@ import {
             syncPhysics();
             warm(0.3);
           }
+          updateHoverInfo(hit ? hit.sim.id : null);
+        } else {
+          // Scroll lens: a touch stops a tap's pan and wakes the hover at the centre.
+          panTarget = null;
+          centreHover = true;
+          dirty = true;
         }
-        updateHoverInfo(hit ? hit.sim.id : null);
       }
 
       function onPointerMove(event) {
@@ -854,8 +891,9 @@ import {
           if (event.pointerType === "touch") return;
           if (!mouseOver) dirty = true;
           mouseOver = true;
-          if (!enableHover) {
-            // Still show that nodes are clickable, without any hover effect.
+          if (!enableHover || lensMode === "scroll") {
+            // Still show that nodes are clickable, without any hover effect. The scroll lens
+            // hovers at the centre, not under the mouse.
             canvas.style.cursor = pickNode(p) ? "pointer" : "";
             return;
           }
@@ -881,7 +919,6 @@ import {
           panBy(dx, dy);
           // Smoothed pointer velocity, in pixels per millisecond, for the fling.
           velocity = [0.7 * velocity[0] + (0.3 * dx) / dt, 0.7 * velocity[1] + (0.3 * dy) / dt];
-          if (hoveredNodeId !== null) updateHoverInfo(null);
         }
         dirty = true;
       }
@@ -892,6 +929,7 @@ import {
         var tap = !pointer.moved && event.timeStamp - pointer.startTime < 500;
         // A pause before letting go cancels the fling.
         if (event.timeStamp - pointer.lastTime > 80) velocity = [0, 0];
+        var openable = pointer.openable;
         dragged = null;
         syncPhysics();
         pointer = null;
@@ -902,11 +940,32 @@ import {
         }
         if (event.type === "pointerup" && tap) {
           var hit = pickNode(p);
-          if (hit) openNode(hit.sim);
+          if (lensMode === "focus") {
+            if (hit) openNode(hit.sim);
+          } else if (hit && hit.sim.id === openable) {
+            openNode(hit.sim);
+          } else if (hit) {
+            // Scroll lens: a tap brings the node into the lens (following it while the physics
+            // moves it), or else the spot tapped. Tapping the node in the lens opens it.
+            panTarget = hit.sim;
+          } else {
+            var w = screenToWorld(p[0], p[1]);
+            if (isFinite(w[0]) && isFinite(w[1])) panTarget = { x: w[0], y: w[1] };
+          }
+          if (panTarget) velocity = [0, 0];
         }
-        if (event.pointerType === "touch" || !enableHover) updateHoverInfo(null);
+        if (lensMode === "scroll") {
+          // The centre keeps its hover after the finger lifts, unless hover is off.
+          if (!enableHover) updateHoverInfo(null);
+        } else if (event.pointerType === "touch" || !enableHover) {
+          updateHoverInfo(null);
+        }
         // Without hover, a mouse still resting on a node keeps the pointer cursor.
-        if (!enableHover && event.pointerType !== "touch" && pickNode(p)) {
+        if (
+          (!enableHover || lensMode === "scroll") &&
+          event.pointerType !== "touch" &&
+          pickNode(p)
+        ) {
           canvas.style.cursor = "pointer";
         }
         dirty = true;
@@ -917,7 +976,8 @@ import {
         mousePoint = null;
         mouseOver = false;
         dirty = true;
-        updateHoverInfo(null);
+        if (lensMode === "scroll") canvas.style.cursor = "";
+        else updateHoverInfo(null);
       }
 
       // The focus lens watches the mouse across the whole page, so it can start working before
@@ -980,7 +1040,7 @@ import {
       // size (keepBox around the lens centre, in world space), so hovering a node near the edge
       // swings its neighbours round to the open side instead of squeezing them against the rim.
       function updateKeepBox() {
-        if (lensMode !== "focus" || hoveredNodeId === null || !(fit.k > 0)) {
+        if (hoveredNodeId === null || !(fit.k > 0)) {
           simulation.focusBounds(null);
           return;
         }
@@ -1095,8 +1155,11 @@ import {
         if (dirty || highlightFading) {
           dirty = false;
           projectNodes(renderNodes, fit, lens, lensEffect);
-          // Nodes and the lens move under a resting mouse too, so check what it is over now.
-          if (hoveredNodeId !== null && mousePoint && !pointer) {
+          // Nodes and the lens move under a resting mouse too, so check what it is over now. The
+          // scroll lens's mouse rests at the centre, with the graph dragged and flung beneath it.
+          if (lensMode === "scroll") {
+            if (centreHover && (enableHover || pointer)) updateHoverInfo(centreHoverId());
+          } else if (hoveredNodeId !== null && mousePoint && !pointer) {
             updateHoverInfo(hoverIdAt(mousePoint));
           }
           // Fade the highlight towards whatever is hovered now.

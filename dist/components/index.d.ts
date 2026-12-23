@@ -28,9 +28,9 @@ interface GraphDisplayOptions {
     organicGlow: number;
     /**
      * How the graph is fitted into the canvas. `"focus"` magnifies the area under the mouse;
-     * `"scroll"` keeps a lens at the centre and lets you drag the graph underneath it, with nodes
-     * shrinking away towards the edges. `"auto"` uses `"scroll"` on touch screens and `"focus"`
-     * otherwise.
+     * `"scroll"` is the focus lens with the mouse held at the centre: drag the graph to move nodes
+     * into and out of the lens, tap a node to bring it in, and tap the node in the lens to open it.
+     * `"auto"` uses `"scroll"` on touch screens and `"focus"` otherwise.
      */
     lens: "auto" | "focus" | "scroll";
     /** How much bigger nodes are at the lens centre than in the plain layout. 1 to 16. */
@@ -72,7 +72,7 @@ interface GraphDisplayOptions {
      * node nears it, and text crossing it is cut off. 0 shows every label.
      */
     lensLabelRadius: number;
-    /** How gently the lens follows the mouse: 0 snaps to it, 0.95 drifts after it. */
+    /** How gently the focus lens follows the mouse, and a tap on the scroll lens eases a node to the centre: 0 snaps, 0.95 drifts. */
     lensSmoothing: number;
     /**
      * Focus lens: milliseconds to blend between the pull outside the graph and the lens inside it

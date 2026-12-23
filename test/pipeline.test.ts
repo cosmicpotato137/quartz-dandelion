@@ -788,20 +788,21 @@ describe("lens", () => {
   });
 
   for (const mode of ["focus", "scroll"] as const) {
-    it(`${mode}: keeps every point inside the canvas and round-trips`, () => {
+    it(`${mode}: keeps points in reach of the canvas and round-trips`, () => {
       const l = lens(mode, 120, 90);
+      // The scroll lens carries on past the margin, up to m / (m - 1) of the way to it.
       const far = mode === "focus" ? 1 : 50;
+      const reach = mode === "focus" ? 1 : 2.5 / 1.5;
       for (let i = 0; i < 400; i++) {
         const ux = 10 + ((i * 37) % 380) * far;
         const uy = 10 + ((i * 53) % 280) * far;
         const p = project(l, ux, uy);
-        expect(p.x).toBeGreaterThanOrEqual(10 - 1e-6);
-        expect(p.x).toBeLessThanOrEqual(W - 10 + 1e-6);
-        expect(p.y).toBeGreaterThanOrEqual(10 - 1e-6);
-        expect(p.y).toBeLessThanOrEqual(H - 10 + 1e-6);
+        expect(p.x).toBeGreaterThanOrEqual(l.cx - (l.cx - 10) * reach - 1e-6);
+        expect(p.x).toBeLessThanOrEqual(l.cx + (W - 10 - l.cx) * reach + 1e-6);
+        expect(p.y).toBeGreaterThanOrEqual(l.cy - (l.cy - 10) * reach - 1e-6);
+        expect(p.y).toBeLessThanOrEqual(l.cy + (H - 10 - l.cy) * reach + 1e-6);
       }
-      // Inverting is only needed under the pointer, inside the canvas. Far out in scroll mode,
-      // tanh rounds to 1 and positions can't be recovered (nor do they need to be).
+      // Inverting is needed under the pointer, inside the canvas, and for taps on the scroll lens.
       for (let i = 0; i < 400; i++) {
         const ux = 10 + ((i * 37) % 380);
         const uy = 10 + ((i * 53) % 280);
@@ -831,10 +832,34 @@ describe("lens", () => {
     expect(project(l, 100, 100)).toEqual({ x: 100, y: 100, scale: 2.5 });
   });
 
+  it("scroll: is the focus lens at the centre, carried on past the margin", () => {
+    const scroll = lens("scroll");
+    const focus = lens("focus");
+    for (let i = 0; i < 100; i++) {
+      const ux = 10 + ((i * 37) % 380);
+      const uy = 10 + ((i * 53) % 280);
+      expect(project(scroll, ux, uy)).toEqual(project(focus, ux, uy));
+    }
+    // Past the margin it keeps going outwards, more and more slowly, instead of stopping at it.
+    let previous = project(scroll, W - 10, H / 2);
+    for (let x = W; x < W + 2000; x += 100) {
+      const p = project(scroll, x, H / 2);
+      expect(p.x).toBeGreaterThan(previous.x);
+      expect(p.x - previous.x).toBeLessThan(100);
+      expect(p.scale).toBeLessThan(previous.scale);
+      previous = p;
+    }
+    // A tap past the margin still finds the layout point it shows.
+    const p = project(scroll, W + 150, H / 2 - 40);
+    const [bx, by] = unproject(scroll, p.x, p.y);
+    expect(bx).toBeCloseTo(W + 150, 3);
+    expect(by).toBeCloseTo(H / 2 - 40, 3);
+  });
+
   it("scroll: shrinks far-away nodes until they vanish", () => {
     const l = lens("scroll");
     const far = project(l, W / 2 + 2000, H / 2);
-    expect(far.scale).toBeLessThan(0.01);
+    expect(far.scale).toBeLessThan(0.05);
     expect(visibility(far.scale, 0.75)).toBe(0);
     expect(visibility(project(l, W / 2, H / 2).scale, 0.75)).toBe(1);
   });

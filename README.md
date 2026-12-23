@@ -9,7 +9,7 @@ The Graph View component for Quartz - visualize your digital garden as an intera
 - ⚡ **Smooth Animations** - D3 force simulation, drawn by a single WebGL2 canvas
 - 🏷️ **Tag Support** - Visualize tags as nodes in the graph
 - 🔗 **External Links** - Show each external link as its own node, labelled with its link text
-- 🔍 **Lens** - The whole graph always fits the canvas; nodes grow under the mouse, or scroll past a lens on touch screens
+- 🔍 **Lens** - The whole graph always fits the canvas; nodes grow under the mouse, or under a lens held at the centre on touch screens
 - 💾 **Visited Tracking** - Highlights pages you've already visited
 - ⌨️ **Keyboard Shortcuts** - Press `Ctrl/Cmd + G` to toggle the global graph
 
@@ -115,7 +115,7 @@ interface D3Config {
     organicBlend: number;
     /** Opacity of the soft halo around the membrane (0 to 1); the hover highlight has none */
     organicGlow: number;
-    /** "focus" magnifies around the mouse, "scroll" drags the graph under a fixed lens; "auto" picks by device */
+    /** "focus" magnifies around the mouse, "scroll" drags the graph under the lens held at the centre; "auto" picks by device */
     lens: "auto" | "focus" | "scroll";
     /** How much bigger nodes are at the lens centre (1 to 16) */
     lensMagnification: number;
@@ -254,9 +254,15 @@ off every highlighted link ends the hover, which releases the pin and joins the 
   towards it and those nearest the mouse grow, more the closer it gets. Once it's inside, the lens follows the pointer:
   the nodes under it grow and spread apart while the rest compress towards the edges. Crossing the edge crossfades
   between the two over `lensTransition` milliseconds. Nodes can still be dragged.
-- **`scroll`** (default on touch screens) - the lens stays at the centre, starting on the current page. Dragging moves
-  the graph underneath it, with momentum, like the Apple Watch app grid: nodes are large in the middle, shrink towards
-  the edges, and fade out once they're too small. Tap a node to open it.
+- **`scroll`** (default on touch screens) - the `focus` lens with the mouse resting in the middle of the canvas for
+  good: the same fitted graph and the same magnification, centred on the middle of the graph. Dragging moves the graph
+  underneath the lens, with momentum, so nodes slide into the lens and grow, then out of it again; the graph stops once
+  its edge reaches the centre. Nodes dragged past the inset keep shrinking and fade out instead of piling up on the rim.
+  From the first touch on, the centre hovers like a resting mouse: whatever node the graph brings under it is
+  highlighted, pinned and gathers its neighbours, and dragging along a highlighted link hands the hover to the
+  neighbour at its end. Tap a node to bring it into the lens (it eases to the centre and takes the hover), or tap empty
+  space to bring that spot in. Tap the node already in the lens to open it. With `hover: false`, the node at the
+  centre is only highlighted while a finger is down.
 
 `lens: "auto"` picks `scroll` when the main pointer is coarse (a touch screen) and `focus` otherwise. The global graph
 opens as a square, so the lens has as much room in every direction.
@@ -276,7 +282,7 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensInset`          | `24`     | Pixels between the canvas edge and the box nodes are confined to. Raise it if node edges still touch the border. Labels are also kept inside the canvas: they slide in from the sides and move above nodes near the bottom.                                                                                                                                                                                                                                                                                                     |
 | `lensHideScale`      | `0.9`    | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it's gone at two thirds of it (0.6 by default). Higher hides more of the rim; 0 never hides nodes. Hiding grows with `lensMagnification`, since a stronger lens squeezes the rim harder.                                                                                                                                                                                                                                              |
 | `lensLabelRadius`    | `160`    | No text is drawn more than this many pixels from the lens centre, ever: labels fade out as their node nears the edge of that circle, and any text crossing it is cut off. This holds while hovering and with the mouse away from the graph too (the circle stays where the lens last was). 0 shows every label.                                                                                                                                                                                                                 |
-| `lensSmoothing`      | `0.7`    | `focus` only. How gently the lens follows the mouse and fades in and out: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a tap on the `scroll` lens brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                                          |
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                    |
 
 ### Tuning hover
