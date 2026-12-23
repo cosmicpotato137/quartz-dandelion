@@ -719,6 +719,9 @@ import {
       // stepView: the tapped node (followed as the physics moves it, until the next touch) or a
       // world point. Null when not heading anywhere.
       var panTarget = null;
+      // A director's unfocus eases to the current graph centre as it grows, then lets the fit
+      // follow the centre itself again instead of staying on an old intro-era world point.
+      var recentering = false;
 
       function graphBounds() {
         var b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
@@ -816,7 +819,7 @@ import {
           // physics moves it; the next touch lets go.
           if (panTarget && !pointer) {
             var from = scrollFocus || defaultScrollFocus();
-            var to = clampFocus([panTarget.x, panTarget.y]);
+            var to = clampFocus(recentering ? defaultScrollFocus() : [panTarget.x, panTarget.y]);
             var fx = lerp(from[0], to[0], e);
             var fy = lerp(from[1], to[1], e);
             if (Math.hypot(to[0] - fx, to[1] - fy) * fit.k * magnification < 0.5) {
@@ -826,6 +829,10 @@ import {
               if (panTarget.id === undefined) panTarget = null;
             }
             scrollFocus = [fx, fy];
+            if (!panTarget && recentering) {
+              scrollFocus = null;
+              recentering = false;
+            }
           }
           // The scale follows the fit even while hovering, since the lens never leaves the centre
           // for it to zoom away from, but not while neighbours are spread: their rings, sized in
@@ -1151,6 +1158,7 @@ import {
           // Scroll lens: a touch lets go of where a tap was taking the view, and (with hover on,
           // unless taps select) wakes the hover at the centre.
           panTarget = null;
+          recentering = false;
           if (enableHover && !tapSelects) centreHover = true;
           dirty = true;
         }
@@ -1916,6 +1924,21 @@ import {
         /** Which lens the graph has: "focus" (follows the mouse) or "scroll" (touch screens). */
         lensMode: function () {
           return lensMode;
+        },
+        /**
+         * Clears a hover or tap selection. On the scroll lens, also eases back to the middle of
+         * the graph and stops any fling, leaving the plain fitted graph without a spread.
+         */
+        unfocus: function () {
+          centreHover = false;
+          updateHoverInfo(null);
+          velocity = [0, 0];
+          if (lensMode === "scroll") {
+            var centre = defaultScrollFocus();
+            recentering = true;
+            panTarget = { x: centre[0], y: centre[1] };
+          }
+          dirty = true;
         },
         /** Turns the director's `stableFit` on or off. */
         setStableFit: function (on) {

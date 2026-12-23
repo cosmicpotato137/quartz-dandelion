@@ -539,6 +539,8 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     // over 1000 ms (default lensTransition); magnify(null) goes back to lensMagnification.
     graph.magnify(1.5, 1000);
     graph.lensMode(); // "focus" (follows the mouse) or "scroll" (touch screens)
+    // Clear a hover or tap selection; on touch screens, also ease back to the graph's centre.
+    graph.unfocus();
     // Always show a node's label, even outside lensLabelRadius, except while another node's neighbourhood is
     // highlighted and this node isn't in it.
     graph.pinLabel("intro/hi", true);
