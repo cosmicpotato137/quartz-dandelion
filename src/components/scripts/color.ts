@@ -29,3 +29,9 @@ export function mixRgbInto(out: Float32Array, offset: number, a: RGB, b: RGB, t:
   out[offset + 1] = a[1] + (b[1] - a[1]) * t;
   out[offset + 2] = a[2] + (b[2] - a[2]) * t;
 }
+
+/** Relative luminance (WCAG), treating the channels as sRGB. */
+export function luminance(c: RGB): number {
+  const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+}

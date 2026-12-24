@@ -196,7 +196,9 @@ With the default `organicStyle: cells`, each node's blob is also a light cell, `
 and the goo is divided between neighbouring cells by straight walls, like bubbles packed into it. Where nodes are
 packed close, the walls divide the goo into polygons, mostly five- and six-sided; where they are spread out, a node
 keeps a round blob, and a wall crosses a short link where its two cells meet. Walls fade out a couple of dozen pixels
-from their cells, so long links stay smooth. `organicStyle: goo` draws the smooth goo without cells.
+from their cells, so long links stay smooth. On a light theme the walls take the page's background colour, so they
+read as light gaps between the cells; on a dark theme they are a darker film. `organicStyle: goo` draws the smooth goo
+without cells.
 
 While a node is hovered, its links and neighbours are drawn as a separate membrane on top of the rest of the graph, so
 nothing in the background melts into the highlight or is drawn over it, and the highlight has no halo, so its edges stay

@@ -39,6 +39,7 @@ import {
   BASE_BLEND_PX,
   CELL_STRIDE,
   CELL_TINT,
+  DARK_THEME_WALL,
   DEFAULT_CELL_PX,
   DIM_FADE,
   FIELD_STRIDE,
@@ -66,6 +67,7 @@ import {
   type RenderNode,
   type SceneInput,
   type SceneOptions,
+  wallTint,
 } from "../src/components/scripts/scene";
 
 const black: RGB = [0, 0, 0];
@@ -1619,7 +1621,12 @@ describe("cells", () => {
 
   it("grows each node's blob into a light cell, and records the cells for the walls", () => {
     const scene = buildScene(setup(cells));
-    expect(scene.membrane).toEqual({ style: "cells", blend: BASE_BLEND_PX, edgeWidth: 0.5 });
+    expect(scene.membrane).toEqual({
+      style: "cells",
+      blend: BASE_BLEND_PX,
+      edgeWidth: 0.5,
+      wall: [...palette.light, 1],
+    });
     const layer = scene.layers[BACKGROUND];
     // a, b (radius 20) and c, each reaching cellSize past its node, then the two drawn links.
     const field = records(layer.field, FIELD_STRIDE);
@@ -1674,5 +1681,12 @@ describe("cells", () => {
     buildScene(setup({ ...cells, organic: false }), scene);
     expect(scene.membrane).toBeNull();
     expect(scene.layers[BACKGROUND].cells.count).toBe(0);
+  });
+
+  it("draws walls in the page colour on a light theme and as a darker film on a dark one", () => {
+    const sage = { ...palette, light: parseRgb("#E3E7CF"), dark: parseRgb("#3D2836") };
+    expect(wallTint(sage)).toEqual([...sage.light, 1]);
+    const forest = { ...palette, light: parseRgb("#141F17"), dark: parseRgb("#F1EBC9") };
+    expect(wallTint(forest)).toEqual(DARK_THEME_WALL);
   });
 });

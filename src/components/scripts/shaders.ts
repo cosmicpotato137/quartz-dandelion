@@ -126,6 +126,7 @@ uniform usampler2D u_first;   // nearest cell at each pixel, 1-based; 0 for none
 uniform usampler2D u_second;  // next nearest
 uniform vec2 u_size;          // canvas size in CSS pixels
 uniform float u_wall;         // half the width of a wall, CSS pixels
+uniform vec4 u_wallTint;      // colour a wall is mixed towards, and how far
 uniform float u_reach;        // CSS pixels past its cells that a wall fades out by`
     : ""
 }
@@ -169,9 +170,13 @@ ${
     : ""
 }  // A slightly darker rim gives the membrane some body; the core keeps the node's own colour.
   col *= mix(0.86, 1.0, sqrt(clamp(inside / (1.5 * u_blend), 0.0, 1.0)));
-  // A wall is a thin, darker film between two cells.
-  col *= 1.0 - 0.25 * film * fill;
-  // Soft halo just outside the surface, fading with distance.
+${
+  cells
+    ? `  // A wall is a thin film between two cells: darker on a dark theme, the page colour on a light one.
+  col = mix(col, u_wallTint.rgb, u_wallTint.a * film * fill);
+`
+    : ""
+}  // Soft halo just outside the surface, fading with distance.
   float halo = u_glow * exp(-max(d, 0.0) / u_blend) * (1.0 - fill);
   float opacity = clamp(texelFetch(u_opacity, px, 0).r / acc.a, 0.0, 1.0);
   float alpha = (fill + halo) * opacity;

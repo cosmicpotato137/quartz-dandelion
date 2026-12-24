@@ -343,7 +343,8 @@ function setupResources(
       // Without the cells' targets, the membrane is drawn without walls.
       const cells = style === "cells" ? setupCells() : null;
       const names = ["u_field", "u_opacity", "u_blend", "u_dpr", "u_glow"];
-      if (cells) names.push("u_cells", "u_first", "u_second", "u_size", "u_wall", "u_reach");
+      if (cells)
+        names.push("u_cells", "u_first", "u_second", "u_size", "u_wall", "u_wallTint", "u_reach");
       const composite = program(FULLSCREEN_VS, compositeShader(!!cells), names);
       membrane = { field, fbo, texture, opacity, composite, cells };
     } else {
@@ -662,6 +663,7 @@ export function createRenderer(
           gl.uniform1i(c.u["u_second"] ?? null, 4);
           gl.uniform2f(c.u["u_size"] ?? null, width, height);
           gl.uniform1f(c.u["u_wall"] ?? null, m.edgeWidth);
+          gl.uniform4f(c.u["u_wallTint"] ?? null, ...m.wall);
           gl.uniform1f(c.u["u_reach"] ?? null, CELL_WALL_REACH);
         }
         gl.bindVertexArray(c.vao);

@@ -5,7 +5,7 @@
 // smoothing, glow, link width, arrows) are fixed in pixels, so they look the same wherever the lens
 // makes nodes bigger or smaller.
 
-import { mixRgb, mixRgbInto, type RGB } from "./color";
+import { luminance, mixRgb, mixRgbInto, type RGB } from "./color";
 import { distanceOutside, labelRange, project, visibility, type Lens } from "./lens";
 import { clamp, lerp, smoothstep } from "./math";
 import { textAlpha } from "./obsidian";
@@ -80,6 +80,17 @@ export const DEFAULT_CELL_PX = 10;
 
 /** How far each cell's colour is tinted towards its node's colour. */
 export const CELL_TINT = 0.15;
+
+/**
+ * Walls between cells, as a colour the membrane is mixed towards and how far: a darker film on a
+ * dark theme, and on a light theme the page's own colour, so the walls read as light gaps.
+ */
+export const DARK_THEME_WALL: [number, number, number, number] = [0, 0, 0, 0.25];
+export function wallTint(palette: ScenePalette): [number, number, number, number] {
+  return luminance(palette.light) > luminance(palette.dark)
+    ? [...palette.light, 1]
+    : DARK_THEME_WALL;
+}
 
 /** How far past its cells a wall reaches, in CSS pixels: it fades out over the second half. */
 export const CELL_WALL_REACH = 24;
@@ -226,9 +237,14 @@ export interface Scene {
   /**
    * Membrane settings, shared by every layer; null draws links as plain lines. `blend` is the
    * smoothing distance; `edgeWidth` is half the width of a link at its thinnest, and of a wall
-   * between cells.
+   * between cells; `wall` is the colour walls are mixed towards and how far (see `wallTint`).
    */
-  membrane: { style: OrganicStyle; blend: number; edgeWidth: number } | null;
+  membrane: {
+    style: OrganicStyle;
+    blend: number;
+    edgeWidth: number;
+    wall: [number, number, number, number];
+  } | null;
   /** Half the width of plain lines, in CSS pixels. */
   lineHalfWidth: number;
   labelColor: RGB;
@@ -608,6 +624,7 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       style,
       blend: BASE_BLEND_PX * opts.organicBlend,
       edgeWidth: Math.max(opts.linkThickness, 0.5) / 2,
+      wall: wallTint(palette),
     };
     scene.lineHalfWidth = 0;
     // Only the background has a halo, so the highlight's edges stay crisp against it.
