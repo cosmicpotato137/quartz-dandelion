@@ -930,6 +930,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // either). Never with hover off, nor with tapAction "select", where only a tap highlights a
       // node.
       var centreHover = false;
+      // Whether the hovered node was set by a director's focus, which holds it, whatever is under
+      // the resting mouse or the lens centre, until the mouse next moves over the canvas or a touch
+      // starts.
+      var heldFocus = false;
       // The node syncPhysics last pinned.
       var pinned = null;
       // The hovered node and its direct neighbours, from applyHover; empty when nothing is hovered.
@@ -1094,6 +1098,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
 
       function onPointerDown(event) {
         if (pointer || (event.pointerType === "mouse" && event.button !== 0)) return;
+        heldFocus = false;
         var p = localPoint(event);
         mousePoint = p;
         if (event.pointerType !== "touch") mouseOver = true;
@@ -1153,6 +1158,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             canvas.style.cursor = cursorFor(pickNode(p));
             return;
           }
+          heldFocus = false;
           var before = hoveredNodeId;
           updateHoverInfo(hoverIdAt(p));
           if (previous && hoveredNodeId !== null && hoveredNodeId === before) {
@@ -1258,8 +1264,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         mousePoint = null;
         mouseOver = false;
         dirty = true;
-        if (lensMode === "scroll") canvas.style.cursor = "";
-        else updateHoverInfo(null);
+        if (lensMode === "scroll") {
+          canvas.style.cursor = "";
+        } else {
+          heldFocus = false;
+          updateHoverInfo(null);
+        }
       }
 
       // The focus lens watches the mouse across the whole page, so it can start working before
@@ -1886,9 +1896,26 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
          */
         unfocus: function () {
           centreHover = false;
+          heldFocus = false;
           updateHoverInfo(null);
           velocity = [0, 0];
           if (lensMode === "scroll") panTarget = { at: defaultScrollFocus, release: true };
+          dirty = true;
+        },
+        /**
+         * Highlights node `id` (in play) as a hover or a tap selection does, whatever is under the
+         * mouse or the lens centre, until the mouse next moves over the canvas or a touch starts;
+         * null clears it, as `unfocus` does. The view isn't moved.
+         */
+        focus: function (id) {
+          if (id == null) {
+            handle.unfocus();
+            return;
+          }
+          if (!renderById.has(id) || !isInPlay(id)) return;
+          centreHover = false;
+          heldFocus = true;
+          updateHoverInfo(id);
           dirty = true;
         },
         /** Turns the director's `stableFit` on or off. */
@@ -1994,7 +2021,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // Nodes and the lens move under a resting mouse too, so check what it is over now. The
           // scroll lens's mouse rests at the centre, with the graph dragged and flung beneath it.
           // A followed node reaching the mouse is hovered without the mouse moving.
-          if (lensMode === "scroll") {
+          if (heldFocus) {
+            // A director's focus holds the hover.
+          } else if (lensMode === "scroll") {
             if (centreHover) updateHoverInfo(centreHoverId());
           } else if (
             (hoveredNodeId !== null || (followMoved && enableHover)) &&
