@@ -1338,7 +1338,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           nextPull = outside > 0 ? 1 - lensPull * lensStrength(outside, lensReach) : edgePull;
           nextInside = outside > 0 ? 0 : 1;
         }
-        if (nextPull === pullTarget && nextPull === 1 && nextInside === insideTarget) return;
+        // Away from the canvas with no pull, where it was already: nothing to aim. Over the canvas
+        // the lens always follows the mouse, even with no pull at its edge (lensPull or lensReach 0).
+        if (nextInside === 0 && insideTarget === 0 && nextPull === 1 && pullTarget === 1) return;
         lensTarget = [lastClient[0] - rect.left, lastClient[1] - rect.top];
         pullTarget = nextPull;
         insideTarget = nextInside;
