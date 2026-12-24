@@ -227,6 +227,32 @@ export interface SceneLayer {
   nodes: InstanceBuffer;
 }
 
+/**
+ * The box (left, top, right, bottom, in CSS pixels) round everything the membrane's field pass can
+ * draw for `field`'s shapes: each one's segment (a node's is a point) grown by its larger radius,
+ * at least `minRadius`, and then by `pad`. Null with no shapes.
+ */
+export function fieldBounds(
+  field: InstanceBuffer,
+  pad: number,
+  minRadius = 0,
+): [number, number, number, number] | null {
+  if (field.count === 0) return null;
+  const d = field.data;
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (let o = 0; o < field.count * FIELD_STRIDE; o += FIELD_STRIDE) {
+    const reach = Math.max(d[o + 5]!, d[o + 6]!, minRadius) + pad;
+    left = Math.min(left, Math.min(d[o + 1]!, d[o + 3]!) - reach);
+    right = Math.max(right, Math.max(d[o + 1]!, d[o + 3]!) + reach);
+    top = Math.min(top, Math.min(d[o + 2]!, d[o + 4]!) - reach);
+    bottom = Math.max(bottom, Math.max(d[o + 2]!, d[o + 4]!) + reach);
+  }
+  return [left, top, right, bottom];
+}
+
 /** Index into `Scene.layers`. */
 export const RECEDING = 0;
 export const BACKGROUND = 1;

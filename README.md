@@ -500,6 +500,14 @@ Each frame then runs in two stages:
    the background and then the hover highlight, the organic membrane (or plain lines), arrows and nodes; then labels. Labels are rasterised once into a texture atlas
    (`labels.ts`) and drawn as one batch. Shaders live in `shaders.ts`.
 
+Frames are only drawn while something changes. Once the physics has settled and nothing is moving or fading, the
+graph stops asking the browser for frames until the mouse, a touch, a director or an image loading wakes it. While the
+canvas is scrolled off screen the physics keeps running, so the layout is settled by the time it comes into view, but
+nothing is drawn. The membrane's canvas-wide passes are clipped to the box each layer's shapes can reach, so a small hover
+highlight costs little. All shaders are compiled at once; where the browser supports `KHR_parallel_shader_compile`, the
+page never waits for them, and the graph appears once they are ready. A theme change recolours the graph in place rather
+than drawing it again.
+
 D3 is loaded from a CDN when the graph is first rendered, and is used only for physics.
 The graph needs WebGL2, and shows a message in browsers without it.
 
@@ -566,8 +574,8 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
 ```
 
 `baseConfig` reads `static/graphConfig.json`, which the plugin's emitter writes: the local and global graph settings
-exactly as the Graph component uses them. The caller owns the container: the graph doesn't redraw it on navigation, a
-theme change or a resize. Without a
+exactly as the Graph component uses them. The caller owns the container: the graph doesn't redraw it on navigation or a
+resize. A theme change recolours it in place. Without a
 director the local and global graphs behave exactly as before.
 
 ## Development

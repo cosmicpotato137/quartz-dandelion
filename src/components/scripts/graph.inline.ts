@@ -81,6 +81,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
   // Scroll lens: a touch on a graph still gliding faster than this (pixels per millisecond) after
   // a fling only stops it, so a tap meant to stop the graph never opens a page.
   var FLING_STOP = 0.02;
+  // One frame at 60 fps, in milliseconds: how far time moves on in the first frame after the
+  // frame loop has slept.
+  var FRAME_MS = 1000 / 60;
 
   function numberOr(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
@@ -433,21 +436,28 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         linkDistance: baseLinkDistance,
       };
 
-      // --- 2. Render: everything is drawn into a single WebGL2 canvas. ---
-
-      function themeColor(name, fallback) {
-        return parseRgb(resolveColor(styles.getPropertyValue(name).trim(), fallback));
-      }
-      var secondary = themeColor("--secondary", "#c792ea");
-      var tertiary = themeColor("--tertiary", "#82aaff");
-      var palette = {
-        gray: themeColor("--gray", "#6c6c6c"),
-        lightgray: themeColor("--lightgray", "#d4d4d4"),
-        dark: themeColor("--dark", "#1a1a1a"),
-        light: themeColor("--light", "#f5f5f5"),
-      };
       await fontReady;
       if (isStale()) return function () {};
+
+      // --- 2. Render: everything is drawn into a single WebGL2 canvas. ---
+
+      // The theme's colours: the scene's palette, and the accents nodes are coloured with
+      // (`secondary`, `tertiary`). Read after the last wait, so a theme change can't slip in between
+      // reading them and listening for it (see onThemeChange), and read again on every change.
+      var palette = {};
+      function readTheme() {
+        var theme = getComputedStyle(document.documentElement);
+        function themeColor(name, fallback) {
+          return parseRgb(resolveColor(theme.getPropertyValue(name).trim(), fallback));
+        }
+        palette.secondary = themeColor("--secondary", "#c792ea");
+        palette.tertiary = themeColor("--tertiary", "#82aaff");
+        palette.gray = themeColor("--gray", "#6c6c6c");
+        palette.lightgray = themeColor("--lightgray", "#d4d4d4");
+        palette.dark = themeColor("--dark", "#1a1a1a");
+        palette.light = themeColor("--light", "#f5f5f5");
+      }
+      readTheme();
 
       var width = graph.offsetWidth;
       // The size comes from the stylesheet or the width/height options; 250px only if the box has none.
@@ -548,24 +558,35 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       );
       renderer.setLabelAtlas(atlas.canvas);
 
+      // Gives render node `n` its colours from the theme: its own colour (see `tint`) as its stroke,
+      // and as its fill unless it is hollow or shows an image, which are filled with the background.
+      function paint(n) {
+        var color = palette[n.tint];
+        n.stroke = color;
+        n.fill = n.hollow || n.imageLayer != null ? palette.light : color;
+      }
+
       var allRenderNodes = [];
       var renderById = new Map();
       for (var i = 0; i < fullModel.nodes.length; i++) {
         var node = fullModel.nodes[i];
-        var color =
-          node.id === slug || node.external
-            ? secondary
-            : visited.has(node.id) || node.tag
-              ? tertiary
-              : palette.gray;
         // Pages are solid circles, tags hollow circles, and external links hollow diamonds.
         var hollow = node.tag || node.external;
         var renderNode = {
           sim: node,
           screen: { x: 0, y: 0, scale: 1, visibility: 0, labelRange: 1 },
           shape: node.external ? SHAPE_DIAMOND : SHAPE_DISC,
-          fill: hollow ? palette.light : color,
-          stroke: color,
+          // Which theme colour the node is (see paint): the current page and external links the
+          // secondary colour, visited pages and tags the tertiary, and the rest grey.
+          tint:
+            node.id === slug || node.external
+              ? "secondary"
+              : visited.has(node.id) || node.tag
+                ? "tertiary"
+                : "gray",
+          hollow: hollow,
+          fill: null,
+          stroke: null,
           strokeFactor: hollow ? 0.25 : 0,
           label: atlas.rects[i],
           active: false,
@@ -574,6 +595,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // How far the node has faded in since it was revealed, 0 to 1 (see revealFade).
           reveal: 1,
         };
+        paint(renderNode);
         allRenderNodes.push(renderNode);
         renderById.set(node.id, renderNode);
       }
@@ -611,6 +633,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           if (!layer) return;
           imageLayers[index] = layer;
           imagesStale = true;
+          wake();
         });
       });
 
@@ -619,8 +642,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         imageNodes.forEach(function (n, index) {
           if (!imageLayers[index]) return;
           n.imageLayer = index;
-          n.fill = palette.light;
           n.strokeFactor = IMAGE_RING;
+          paint(n);
         });
       }
 
@@ -921,6 +944,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var hoveredNodeId = null;
       // Hover changes the director has yet to hear about (node IDs, null for none), oldest first.
       var hoverEvents = [];
+      // Whether the frame needs drawing again. Set it with invalidate, which also wakes the frame
+      // loop if it is asleep.
       var dirty = true;
       var pointer = null;
       // The node being dragged with the focus lens.
@@ -955,9 +980,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var highlightFading = false;
       // When the current hover or drag began (performance.now() time): the physics settles from it.
       var settleStart = 0;
-      renderer.onRestored = function () {
-        dirty = true;
-      };
+      renderer.onRestored = invalidate;
 
       // The RenderNode being hovered, or null.
       function hoveredNode() {
@@ -1013,7 +1036,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         syncPhysics();
         warm(0.2);
         if (lensMode === "focus") canvas.style.cursor = cursorFor(hoveredNode());
-        dirty = true;
+        invalidate();
         // Told at the start of the next frame, so a director revealing nodes in response never
         // changes what is in play halfway through drawing one.
         if (typeof director.onHover === "function") hoverEvents.push(newHoveredId);
@@ -1051,7 +1074,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           simulation.focusCentre(focusPoint);
         }
         pullStale = true;
-        dirty = true;
+        invalidate();
       }
 
       // Whether clicking node `id` opens it; a director can say no.
@@ -1098,6 +1121,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
 
       function onPointerDown(event) {
         if (pointer || (event.pointerType === "mouse" && event.button !== 0)) return;
+        // A pointer on the canvas moves the lens or the graph, even when nothing needs drawing yet.
+        wake();
         heldFocus = false;
         var p = localPoint(event);
         mousePoint = p;
@@ -1139,18 +1164,19 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // unless taps select) wakes the hover at the centre.
           panTarget = null;
           if (enableHover && !tapSelects) centreHover = true;
-          dirty = true;
+          invalidate();
         }
       }
 
       function onPointerMove(event) {
+        wake();
         var p = localPoint(event);
         var previous = mousePoint;
         mousePoint = p;
         if (!pointer || event.pointerId !== pointer.id) {
           // Plain hovering; the focus lens follows the mouse from onWindowPointerMove.
           if (event.pointerType === "touch") return;
-          if (!mouseOver) dirty = true;
+          if (!mouseOver) invalidate();
           mouseOver = true;
           if (!mouseHovers) {
             // Still show that nodes are clickable, without any hover effect. The scroll lens
@@ -1184,11 +1210,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // Smoothed pointer velocity, in pixels per millisecond, for the fling.
           velocity = [0.7 * velocity[0] + (0.3 * dx) / dt, 0.7 * velocity[1] + (0.3 * dy) / dt];
         }
-        dirty = true;
+        invalidate();
       }
 
       function onPointerUp(event) {
         if (!pointer || event.pointerId !== pointer.id) return;
+        wake();
         var p = localPoint(event);
         var tap =
           !pointer.moved && !pointer.stopsFling && event.timeStamp - pointer.startTime < 500;
@@ -1256,14 +1283,14 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           var under = cursorFor(pickNode(p));
           if (under) canvas.style.cursor = under;
         }
-        dirty = true;
+        invalidate();
       }
 
       function onPointerLeave(event) {
         if (pointer || event.pointerType === "touch") return;
         mousePoint = null;
         mouseOver = false;
-        dirty = true;
+        invalidate();
         if (lensMode === "scroll") {
           canvas.style.cursor = "";
         } else {
@@ -1315,7 +1342,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         lensTarget = [lastClient[0] - rect.left, lastClient[1] - rect.top];
         pullTarget = nextPull;
         insideTarget = nextInside;
-        dirty = true;
+        invalidate();
       }
 
       function onDocumentMouseLeave() {
@@ -1323,7 +1350,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         mouseOver = false;
         insideTarget = 0;
         pullTarget = 1;
-        dirty = true;
+        invalidate();
       }
 
       canvas.addEventListener("pointerdown", onPointerDown);
@@ -1658,7 +1685,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         activeIds = applyHover(renderNodes, renderLinks, hoveredNodeId);
         respread();
         syncPhysics();
-        dirty = true;
+        invalidate();
       }
 
       // Puts the nodes of every waiting reveal request in play, each placed by its parent, and
@@ -1782,7 +1809,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         n.fy = n.y;
         if (!followMoved) return;
         pullStale = true;
-        dirty = true;
+        invalidate();
         // Its neighbours in play are pulled along by their links.
         for (var i = 0; i < renderLinks.length; i++) {
           if (renderLinks[i].source.sim === n || renderLinks[i].target.sim === n) {
@@ -1839,7 +1866,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             pop: !!(options && options.pop),
             centre: !!(options && options.centre),
           });
-          dirty = true;
+          invalidate();
         },
         /**
          * Draws node `id` towards the mouse at up to `speed` screen pixels a second; null stops.
@@ -1850,7 +1877,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           followId = id == null ? null : id;
           followSpeed = numberOr(speed, 120);
           followBox = halfBox(box);
-          dirty = true;
+          invalidate();
         },
         /**
          * Has the focus lens behave as if the mouse were outside the canvas, or as usual again
@@ -1871,7 +1898,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             };
           }
           aimLens();
-          dirty = true;
+          invalidate();
         },
         /**
          * Has the lens magnify `m` times at its centre (1 to 16; 1: not at all, the plain fitted
@@ -1884,7 +1911,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           var to = m == null ? baseMagnification : clamp(numberOr(m, baseMagnification), 1, 16);
           var ms = Math.max(0, numberOr(fade, lensTransition));
           zoom = { from: magnification, to: to, t: 0, ms: ms };
-          dirty = true;
+          invalidate();
         },
         /** Which lens the graph has: "focus" (follows the mouse) or "scroll" (touch screens). */
         lensMode: function () {
@@ -1900,7 +1927,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           updateHoverInfo(null);
           velocity = [0, 0];
           if (lensMode === "scroll") panTarget = { at: defaultScrollFocus, release: true };
-          dirty = true;
+          invalidate();
         },
         /**
          * Highlights node `id` (in play) as a hover or a tap selection does, whatever is under the
@@ -1916,19 +1943,19 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           centreHover = false;
           heldFocus = true;
           updateHoverInfo(id);
-          dirty = true;
+          invalidate();
         },
         /** Turns the director's `stableFit` on or off. */
         setStableFit: function (on) {
           stableFit = !!on;
-          dirty = true;
+          invalidate();
         },
         /** Pins node `id`'s label on (true, or an amount from 0 to 1) or lets it go (false). */
         pinLabel: function (id, on) {
           var n = renderById.get(id);
           if (!n) return;
           n.labelPin = on === false ? 0 : typeof on === "number" ? clamp(on, 0, 1) : 1;
-          dirty = true;
+          invalidate();
         },
         /** Where each placed node in play is now, in world coordinates, by ID. */
         positions: function () {
@@ -1945,9 +1972,59 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       };
 
       // One loop: step the physics, place everything through the fit and lens, build the frame's
-      // instance buffers and draw them, then update link rest lengths for the next step.
+      // instance buffers and draw them, then update link rest lengths for the next step. Once
+      // nothing moves, fades or waits to be drawn, it sleeps, asking for no frames, until something
+      // that may change the picture wakes it: a pointer on the canvas, the mouse moving the lens, a
+      // director's call, an image loading, a theme change, the canvas coming back on screen.
       var stopAnimation = false;
+      var sleeping = false;
       var lastTime = performance.now();
+      // Whether any of the canvas is on screen. Off it, the physics still runs, so the graph is
+      // settled when it is scrolled to, but nothing is drawn.
+      var onScreen = true;
+
+      function wake() {
+        if (!sleeping || stopAnimation) return;
+        sleeping = false;
+        // Time spent asleep doesn't count: the first frame back moves things on by one frame.
+        lastTime = performance.now() - FRAME_MS;
+        requestAnimationFrame(animate);
+      }
+
+      function invalidate() {
+        dirty = true;
+        wake();
+      }
+
+      function onThemeChange() {
+        readTheme();
+        allRenderNodes.forEach(paint);
+        invalidate();
+      }
+      document.addEventListener("themechange", onThemeChange);
+
+      var screenWatch =
+        typeof IntersectionObserver === "function"
+          ? new IntersectionObserver(function (entries) {
+              onScreen = entries[entries.length - 1].isIntersecting;
+              if (onScreen) wake();
+            })
+          : null;
+      if (screenWatch) screenWatch.observe(canvas);
+
+      // Whether the renderer can draw yet (its shaders may still be compiling). If they failed,
+      // the graph is torn down and replaced by a message.
+      function rendererReady() {
+        try {
+          return renderer.ready();
+        } catch (err) {
+          console.error("[Graph] Could not set up WebGL2:", err);
+          teardown();
+          showMessage(graph, "The graph needs WebGL2, which this browser doesn't support.");
+          return false;
+        }
+      }
+
       function animate(now) {
         if (stopAnimation) return;
         var dt = clamp((now || performance.now()) - lastTime, 0, 50);
@@ -1956,7 +2033,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         // The director hears about hovers first, so the nodes it reveals in response come into
         // play this frame.
         notifyHovers();
-        if (stepView(dt)) {
+        var viewMoved = stepView(dt);
+        if (viewMoved) {
           dirty = true;
           pullStale = true;
         }
@@ -2014,7 +2092,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           updateImages();
           dirty = true;
         }
-        if (dirty || highlightFading) {
+        if ((dirty || highlightFading) && onScreen && rendererReady()) {
           dirty = false;
           // Nodes still fading in after being revealed are drawn (and hit) only as far as they are.
           projectNodes(renderNodes, fit, lens, lensEffect);
@@ -2047,9 +2125,18 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           buildScene(sceneInput, scene);
           renderer.render(scene);
         }
+        if (stopAnimation) return;
         updateLinkPull();
 
-        requestAnimationFrame(animate);
+        var busy =
+          (onScreen && (dirty || highlightFading)) ||
+          viewMoved ||
+          pendingReveals.length > 0 ||
+          hoverEvents.length > 0 ||
+          imagesStale ||
+          (!still && simulation.alpha() >= simulation.alphaMin());
+        if (busy) requestAnimationFrame(animate);
+        else sleeping = true;
       }
       if (typeof director.attach === "function") {
         try {
@@ -2058,9 +2145,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           console.error("[Graph] Director error:", err);
         }
       }
-      animate();
-
-      return function () {
+      function teardown() {
         stopAnimation = true;
         simulation.stop();
         canvas.removeEventListener("pointerdown", onPointerDown);
@@ -2070,8 +2155,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         canvas.removeEventListener("pointerleave", onPointerLeave);
         window.removeEventListener("pointermove", onWindowPointerMove);
         document.documentElement.removeEventListener("mouseleave", onDocumentMouseLeave);
+        document.removeEventListener("themechange", onThemeChange);
+        if (screenWatch) screenWatch.disconnect();
         renderer.destroy();
-      };
+      }
+
+      animate();
+      return teardown;
     }
 
     var localCleanups = [];
@@ -2262,15 +2352,15 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
     });
     document.addEventListener("nav", handleNav);
     document.addEventListener("render", handleNav);
-    document.addEventListener("themechange", rerenderAll);
+    // Each graph recolours itself when the theme changes (see onThemeChange in renderGraph).
 
     // --- Scripting API: another plugin's script can draw a graph of its own and direct it. ---
     //
     // window.quartzGraph.render(container, slug, director) draws a graph into `container`, an
     // element with a fixed size whose `data-cfg` holds the graph options (as the Graph component
     // writes them), with `slug` (a simplified slug) as the current page. It resolves to a function
-    // that tears the graph down again; the caller handles navigation and theme changes. Every field
-    // of `director` is optional:
+    // that tears the graph down again; the caller handles navigation (a theme change recolours the
+    // graph by itself). Every field of `director` is optional:
     //   initial: string[]       node IDs in play at first (default: every node)
     //   positions: {id: [x, y]} where to start nodes, in world coordinates
     //   revealFade: number      ms a revealed node takes to fade in (default 600)

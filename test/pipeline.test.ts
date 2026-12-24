@@ -53,6 +53,7 @@ import {
   activeLinkDistance,
   approach,
   buildScene,
+  fieldBounds,
   layerOpacities,
   distanceToSegment,
   hitTest,
@@ -1590,6 +1591,31 @@ describe("InstanceBuffer", () => {
     expect(Array.from(buf.view())).toEqual(Array.from({ length: 10 }, (_, i) => [i, -i]).flat());
     buf.reset();
     expect(buf.view().length).toBe(0);
+  });
+});
+
+describe("fieldBounds", () => {
+  function field(...shapes: [number, number, number, number, number, number][]) {
+    const buf = new InstanceBuffer(FIELD_STRIDE);
+    for (const [x0, y0, x1, y1, r0, r1] of shapes) {
+      const o = buf.alloc();
+      buf.data.set([1, x0, y0, x1, y1, r0, r1], o);
+    }
+    return buf;
+  }
+
+  it("is null with no shapes", () => {
+    expect(fieldBounds(field(), 10)).toBeNull();
+  });
+
+  it("holds every segment grown by its larger radius and the pad", () => {
+    const buf = field([10, 20, 50, 5, 2, 6], [30, 40, 30, 40, 4, 4]);
+    // Left: 10 - 6 - 3; top: 5 - 6 - 3; right: 50 + 6 + 3; bottom: 40 + 4 + 3.
+    expect(fieldBounds(buf, 3)).toEqual([1, -4, 59, 47]);
+  });
+
+  it("grows each shape by at least `minRadius`", () => {
+    expect(fieldBounds(field([0, 0, 10, 0, 1, 1]), 2, 5)).toEqual([-7, -7, 17, 7]);
   });
 });
 

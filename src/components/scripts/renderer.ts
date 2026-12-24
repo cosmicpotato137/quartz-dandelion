@@ -1,7 +1,10 @@
 // Stage 2: draw a Scene into one WebGL2 canvas. Back to front, for each layer (a neighbourhood whose
 // hover is fading out, the background, then the hover highlight): membrane (field accumulation;
 // with cells, the nearest and next nearest cell; then composite) or plain lines, arrows, nodes.
-// Then labels, over everything.
+// Then labels, over everything. A layer's membrane passes cover the whole canvas, so they are
+// clipped to the box its shapes can reach. Every shader is compiled at once, and nothing is drawn
+// until all of them are ready, which the browser can report without waiting where it supports
+// KHR_parallel_shader_compile.
 
 import {
   ARROW_FS,
@@ -30,6 +33,7 @@ import {
   LABEL_STRIDE,
   LINE_STRIDE,
   NODE_STRIDE,
+  fieldBounds,
   type InstanceBuffer,
   type OrganicStyle,
   type Scene,
@@ -52,9 +56,16 @@ export interface Renderer {
   /**
    * The node images (see images.ts), all `size` pixels square: layer i of the image array, which
    * nodes' `imageLayer` points into, is `layers[i]`, or blank while it is null. Only layers that
-   * changed since the last call are uploaded.
+   * changed since the last call are uploaded, and only their mipmaps are rebuilt.
    */
   setImages(size: number, layers: readonly (TexImageSource | null)[]): void;
+  /**
+   * Whether the shaders are ready, so `render` draws. With KHR_parallel_shader_compile this never
+   * waits for them: ask again on a later frame. Without it, the first call waits until they are.
+   * Throws if one failed to compile; the renderer then never draws.
+   */
+  ready(): boolean;
+  /** Draws `scene`; nothing until `ready()`. */
   render(scene: Scene): void;
   destroy(): void;
 }
@@ -62,18 +73,23 @@ export interface Renderer {
 /** [attribute location, float count, float offset] */
 type Attr = [number, number, number];
 
-interface Pass {
-  program: WebGLProgram;
-  vao: WebGLVertexArrayObject;
-  instances: WebGLBuffer;
-  u: Record<string, WebGLUniformLocation | null>;
-}
+type Uniforms = Record<string, WebGLUniformLocation | null>;
 
 /** A program drawn without instance data. */
 interface Program {
   program: WebGLProgram;
   vao: WebGLVertexArrayObject;
-  u: Pass["u"];
+  /** Uniform locations by name, looked up once the program has linked (see `finishPrograms`). */
+  u: Uniforms;
+  /** The uniforms `u` gets. */
+  names: string[];
+  /** Its shaders, kept for their logs until the link is checked. */
+  shaders: WebGLShader[];
+}
+
+/** A program drawn with one record of instance data per instance. */
+interface Pass extends Program {
+  instances: WebGLBuffer;
 }
 
 /**
@@ -107,6 +123,10 @@ const FAR = new Float32Array([1]);
 
 interface Resources {
   buffers: WebGLBuffer[];
+  /** Every program below, in the order they were compiled. */
+  programs: Program[];
+  /** Whether the programs' links are still to be checked (see `finishPrograms`). */
+  unchecked: boolean;
   membrane: Membrane | null;
   line: Pass;
   arrow: Pass;
@@ -114,6 +134,8 @@ interface Resources {
   label: Pass;
   atlas: WebGLTexture;
   images: WebGLTexture;
+  /** Read and draw framebuffers for building one image layer's mipmaps (see `layerMipmaps`). */
+  mipFbos: [WebGLFramebuffer, WebGLFramebuffer];
 }
 
 // The node pass samples node images from this texture unit, which nothing else uses.
@@ -121,9 +143,14 @@ const IMAGE_UNIT = 5;
 
 const VIEW_UNIFORMS = ["u_size"];
 
-function compile(gl: WebGL2RenderingContext, vsSource: string, fsSource: string): WebGLProgram {
+/**
+ * Starts compiling and linking a program, without asking how it went: asking waits for the GPU, so
+ * every program is started before any is checked, and the driver can work on them all at once.
+ */
+function compile(gl: WebGL2RenderingContext, vsSource: string, fsSource: string) {
   const program = gl.createProgram();
   if (!program) throw new Error("could not create a WebGL program");
+  const shaders: WebGLShader[] = [];
   for (const [type, source] of [
     [gl.VERTEX_SHADER, vsSource],
     [gl.FRAGMENT_SHADER, fsSource],
@@ -132,23 +159,46 @@ function compile(gl: WebGL2RenderingContext, vsSource: string, fsSource: string)
     if (!shader) throw new Error("could not create a WebGL shader");
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
-      throw new Error("shader failed to compile: " + gl.getShaderInfoLog(shader));
-    }
     gl.attachShader(program, shader);
-    gl.deleteShader(shader);
+    shaders.push(shader);
   }
   gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
-    throw new Error("shader failed to link: " + gl.getProgramInfoLog(program));
-  }
-  return program;
+  return { program, shaders };
 }
 
-function uniforms(gl: WebGL2RenderingContext, program: WebGLProgram, names: string[]) {
-  const out: Pass["u"] = {};
-  for (const name of names) out[name] = gl.getUniformLocation(program, name);
-  return out;
+/**
+ * Whether every program has finished compiling and linking, as far as the driver can say without
+ * waiting (`parallel`, KHR_parallel_shader_compile). Without the extension, assumed so: checking
+ * the links then waits for them.
+ */
+function programsDone(
+  gl: WebGL2RenderingContext,
+  parallel: KHR_parallel_shader_compile | null,
+  programs: Program[],
+): boolean {
+  if (!parallel) return true;
+  return programs.every((p) => gl.getProgramParameter(p.program, parallel.COMPLETION_STATUS_KHR));
+}
+
+/**
+ * Checks that every program linked, throwing with the driver's logs if one didn't, then looks up
+ * their uniforms and lets their shaders go.
+ */
+function finishPrograms(gl: WebGL2RenderingContext, programs: Program[]) {
+  for (const p of programs) {
+    if (!gl.getProgramParameter(p.program, gl.LINK_STATUS) && !gl.isContextLost()) {
+      const logs = p.shaders.map((s) => gl.getShaderInfoLog(s)).filter(Boolean);
+      throw new Error(
+        "shader failed to compile or link: " +
+          [gl.getProgramInfoLog(p.program), ...logs].join("\n"),
+      );
+    }
+  }
+  for (const p of programs) {
+    for (const name of p.names) p.u[name] = gl.getUniformLocation(p.program, name);
+    for (const s of p.shaders) gl.deleteShader(s);
+    p.shaders = [];
+  }
 }
 
 function setupResources(
@@ -170,9 +220,12 @@ function setupResources(
   const unitQuad = staticBuffer([0, 0, 1, 0, 0, 1, 1, 1]);
   const dart = staticBuffer([0, 0, -4, -2, -3, 0, 0, 0, -3, 0, -4, 2]);
 
+  const programs: Program[] = [];
   function program(vs: string, fs: string, names: string[]): Program {
-    const p = compile(gl, vs, fs);
-    return { program: p, vao: gl.createVertexArray(), u: uniforms(gl, p, names) };
+    const { program: p, shaders } = compile(gl, vs, fs);
+    const made: Program = { program: p, vao: gl.createVertexArray(), u: {}, names, shaders };
+    programs.push(made);
+    return made;
   }
   // Binds `vao` with `shape`'s corners as attribute 0, and leaves it bound.
   function bindShape(vao: WebGLVertexArrayObject, shape: WebGLBuffer) {
@@ -354,17 +407,33 @@ function setupResources(
     }
   }
 
-  return { buffers, membrane, line, arrow, node, label, atlas, images };
+  const mipFbos: [WebGLFramebuffer, WebGLFramebuffer] = [
+    gl.createFramebuffer(),
+    gl.createFramebuffer(),
+  ];
+
+  return {
+    buffers,
+    programs,
+    unchecked: true,
+    membrane,
+    line,
+    arrow,
+    node,
+    label,
+    atlas,
+    images,
+    mipFbos,
+  };
 }
 
 function deleteResources(gl: WebGL2RenderingContext, r: Resources) {
   for (const b of r.buffers) gl.deleteBuffer(b);
   const m = r.membrane;
-  const programs: Program[] = [r.line, r.arrow, r.node, r.label];
-  if (m) programs.push(m.field, m.composite, ...(m.cells ? [m.cells.pass] : []));
-  for (const p of programs) {
+  for (const p of r.programs) {
     gl.deleteProgram(p.program);
     gl.deleteVertexArray(p.vao);
+    for (const s of p.shaders) gl.deleteShader(s);
   }
   if (m) {
     gl.deleteFramebuffer(m.fbo);
@@ -380,6 +449,7 @@ function deleteResources(gl: WebGL2RenderingContext, r: Resources) {
   }
   gl.deleteTexture(r.atlas);
   gl.deleteTexture(r.images);
+  for (const fbo of r.mipFbos) gl.deleteFramebuffer(fbo);
 }
 
 /**
@@ -409,6 +479,9 @@ export function createRenderer(
   });
   if (!context) return null;
   const gl: WebGL2RenderingContext = context;
+  // Enabled before anything is compiled, so the driver can say when shaders are done without
+  // waiting for them.
+  const parallel = gl.getExtension("KHR_parallel_shader_compile");
 
   let res: Resources | null = setupResources(gl, pixelWidth, pixelHeight, style);
   let atlasSource: TexImageSource | null = null;
@@ -437,30 +510,79 @@ export function createRenderer(
     gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
-  // Uploads the image layers that changed since they were last uploaded, premultiplied, and
-  // rebuilds the mipmaps. Every layer has its own, so no image bleeds into another when drawn
-  // small. The array is reallocated (and every layer uploaded) when its size or count changes.
+  // Mip levels of each image layer: down to 1 x 1. The layer size is a power of two.
+  let imageLevels = 1;
+  // Whether one layer's mipmaps can be built on their own (see `layerMipmaps`); if not, the whole
+  // array's are rebuilt whenever a layer changes. Found out when the array is allocated.
+  let mipBlits = true;
+
+  // Builds layer `layer`'s smaller mip levels from its full-size image, each by halving the level
+  // above it (a linear blit samples each 2 x 2 block at its centre: their average), and leaves the
+  // other layers' alone.
+  function layerMipmaps(r: Resources, layer: number) {
+    const [read, draw] = r.mipFbos;
+    let size = imageSize;
+    for (let level = 1; level < imageLevels; level++) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+      gl.framebufferTextureLayer(
+        gl.READ_FRAMEBUFFER,
+        gl.COLOR_ATTACHMENT0,
+        r.images,
+        level - 1,
+        layer,
+      );
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
+      gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, r.images, level, layer);
+      const half = Math.max(1, size >> 1);
+      gl.blitFramebuffer(0, 0, size, size, 0, 0, half, half, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+      size = half;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  // Whether the mipmap framebuffers work with the image array: tried on its first two levels.
+  function canBlitMipmaps(r: Resources): boolean {
+    if (imageLevels < 2) return false;
+    const [read, draw] = r.mipFbos;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+    gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, r.images, 0, 0);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
+    gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, r.images, 1, 0);
+    const complete =
+      gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE &&
+      gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return complete;
+  }
+
+  // Uploads the image layers that changed since they were last uploaded, premultiplied, and builds
+  // their mipmaps. Every layer has its own, so no image bleeds into another when drawn small, and
+  // an image loading later leaves the others' as they are. The array (with room for every mip
+  // level) is reallocated, and every layer uploaded, when its size or count changes.
   function uploadImages() {
-    if (!res || imageSize === 0 || imageLayers.length === 0) return;
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, res.images);
-    // Blank layers start out transparent; generateMipmap below sizes the smaller levels.
-    let changed = uploaded.length !== imageLayers.length;
-    if (changed) {
-      gl.texImage3D(
+    const r = res;
+    if (!r || imageSize === 0 || imageLayers.length === 0) return;
+    if (uploaded.length !== imageLayers.length) {
+      // Storage of a fixed size can't be resized, so a new texture. Blank layers are transparent.
+      gl.deleteTexture(r.images);
+      r.images = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, r.images);
+      imageLevels = Math.floor(Math.log2(imageSize)) + 1;
+      gl.texStorage3D(
         gl.TEXTURE_2D_ARRAY,
-        0,
-        gl.RGBA,
+        imageLevels,
+        gl.RGBA8,
         imageSize,
         imageSize,
         imageLayers.length,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        null,
       );
+      setSampling(gl.TEXTURE_2D_ARRAY);
       uploaded = imageLayers.map(() => null);
+      mipBlits = canBlitMipmaps(r);
     }
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, r.images);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    const changed: number[] = [];
     imageLayers.forEach((source, layer) => {
       if (!source || source === uploaded[layer]) return;
       gl.texSubImage3D(
@@ -477,12 +599,17 @@ export function createRenderer(
         source,
       );
       uploaded[layer] = source;
-      changed = true;
+      changed.push(layer);
     });
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    if (!changed) return;
-    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-    setSampling(gl.TEXTURE_2D_ARRAY);
+    if (changed.length === 0) return;
+    if (!mipBlits) {
+      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+      return;
+    }
+    // Blits are clipped by the scissor box like draws.
+    gl.disable(gl.SCISSOR_TEST);
+    for (const layer of changed) layerMipmaps(r, layer);
   }
 
   function onLost(e: Event) {
@@ -515,6 +642,25 @@ export function createRenderer(
     gl.uniform2f(p.u["u_size"] ?? null, width, height);
   }
 
+  // Device pixels per CSS pixel, across and down, exactly as the viewport maps them.
+  const sx = pixelWidth / width;
+  const sy = pixelHeight / height;
+
+  // The scissor box (x, y from the bottom, width, height in device pixels) for `box` (left, top,
+  // right, bottom in CSS pixels), a pixel bigger all round and cut to the canvas. Null if none of
+  // it is on the canvas; the whole canvas if the box isn't finite.
+  function scissorBox(
+    box: [number, number, number, number],
+  ): [number, number, number, number] | null {
+    if (!box.every(Number.isFinite)) return [0, 0, pixelWidth, pixelHeight];
+    const left = Math.max(0, Math.floor(box[0] * sx) - 1);
+    const right = Math.min(pixelWidth, Math.ceil(box[2] * sx) + 1);
+    const top = Math.max(0, Math.floor(box[1] * sy) - 1);
+    const bottom = Math.min(pixelHeight, Math.ceil(box[3] * sy) + 1);
+    if (right <= left || bottom <= top) return null;
+    return [left, pixelHeight - bottom, right - left, bottom - top];
+  }
+
   const renderer: Renderer = {
     get organicSupported() {
       return !!res?.membrane;
@@ -532,8 +678,24 @@ export function createRenderer(
       imageLayers = layers.slice();
       uploadImages();
     },
+    ready() {
+      // A lost context has nothing to wait for: drawing does nothing until it is back.
+      if (destroyed || !res || gl.isContextLost()) return true;
+      if (!res.unchecked) return true;
+      if (!programsDone(gl, parallel, res.programs)) return false;
+      // Checked once, whatever comes of it: a program that failed never draws.
+      res.unchecked = false;
+      try {
+        finishPrograms(gl, res.programs);
+      } catch (err) {
+        deleteResources(gl, res);
+        res = null;
+        throw err;
+      }
+      return true;
+    },
     render(scene) {
-      if (destroyed || !res || gl.isContextLost()) return;
+      if (destroyed || !res || gl.isContextLost() || !renderer.ready()) return;
       const r = res;
       // CSS pixels per device pixel, for antialiasing.
       const aa = 1 / dpr;
@@ -619,16 +781,24 @@ export function createRenderer(
         return data;
       }
 
-      // The field is summed in its own target, then shaded onto the canvas.
+      // The field is summed in its own target, then shaded onto the canvas. Every pass that covers
+      // the canvas (clearing the targets, the composite) is clipped to the box the layer's shapes
+      // can reach: nothing outside it is drawn, and nothing outside it is read.
       function drawMembrane(membrane: Membrane, layer: SceneLayer, index: number) {
         if (!m) return;
+        // Cover the whole falloff plus a couple of pixels for antialiasing.
+        const pad = FIELD_CUTOFF * blend + 2;
+        const reach = fieldBounds(layer.field, pad, m.edgeWidth);
+        const box = reach && scissorBox(reach);
+        if (!box) return;
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(box[0], box[1], box[2], box[3]);
         gl.bindFramebuffer(gl.FRAMEBUFFER, membrane.fbo);
         gl.clear(gl.COLOR_BUFFER_BIT);
         const p = membrane.field;
         upload(p, layer.field);
         useView(p);
-        // Cover the whole falloff plus a couple of pixels for antialiasing.
-        gl.uniform1f(p.u["u_pad"] ?? null, FIELD_CUTOFF * blend + 2);
+        gl.uniform1f(p.u["u_pad"] ?? null, pad);
         gl.uniform1f(p.u["u_blend"] ?? null, blend);
         gl.uniform1f(p.u["u_edge"] ?? null, m.edgeWidth);
         gl.blendFunc(gl.ONE, gl.ONE);
@@ -668,6 +838,7 @@ export function createRenderer(
         }
         gl.bindVertexArray(c.vao);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.disable(gl.SCISSOR_TEST);
       }
 
       // Each layer is drawn whole before the next, so nothing in the background ends up on top of
