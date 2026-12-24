@@ -1095,6 +1095,8 @@ describe("lens", () => {
     projectNodes([n], fit, lens("focus"));
     expect(n.screen.scale).toBeCloseTo(2.5 * popScale(0.5));
     expect(popScale(0)).toBeCloseTo(0);
+    expect(popScale(0.1)).toBeLessThan(0.1);
+    expect(popScale(0.2)).toBeLessThan(0.2);
     expect(popScale(0.8)).toBeGreaterThan(1);
     expect(popScale(1)).toBe(1);
   });

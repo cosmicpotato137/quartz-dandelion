@@ -308,11 +308,12 @@ export const NO_LENS_EFFECT: LensEffect = { hideScale: 0, labelRadius: 0 };
 
 /**
  * How big a node popping in is drawn, `t` (0 to 1) of the way in: from nothing, past its size (by
- * about a tenth) and back (an ease-out-back curve).
+ * about a tenth) and back. An ease-out-back curve run on `t²`, so the node starts growing slowly
+ * (5% of its size a tenth of the way in) and does most of its growing in the middle.
  */
 export function popScale(t: number): number {
   const c = 1.70158;
-  const u = t - 1;
+  const u = t * t - 1;
   return Math.max(0, 1 + (c + 1) * u * u * u + c * u * u);
 }
 
