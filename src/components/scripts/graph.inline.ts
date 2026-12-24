@@ -298,8 +298,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // nothing: only a mouse dragging a node (`drag`) or a selecting tap (tapAction "select") does.
       var enableHover = config.hover !== false;
       // Scroll lens (touch screens): what a tap on a node does. "open" (the default) opens it.
-      // "select" brings it into the lens and highlights it, and a second tap on it opens it; a tap on
-      // empty space brings that spot in and clears the highlight. Selecting is then the only way a
+      // "select" brings it into the lens and highlights it, and a second tap on it opens it; a tap
+      // anywhere else only clears the highlight. With nothing highlighted, a tap on empty space
+      // brings that spot in. Selecting is then the only way a
       // node is highlighted: the centre no longer highlights whatever is scrolled under it.
       var tapSelects = config.tapAction === "select";
       var scale = numberOr(config.scale, 1);
@@ -1205,6 +1206,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             if (hit && hit.sim.id === hoveredNodeId) {
               // The second tap on a selected node opens it.
               openNode(hit.sim);
+            } else if (hoveredNodeId !== null) {
+              // A tap anywhere else only clears the selection: it neither selects the node under
+              // it nor moves the view (the touch already let go of following the selected node).
+              updateHoverInfo(null);
             } else if (hit) {
               // The first tap selects a node: it is highlighted and eased into the lens.
               updateHoverInfo(hit.sim.id);
