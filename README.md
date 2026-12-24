@@ -575,7 +575,7 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
 
 `baseConfig` reads `static/graphConfig.json`, which the plugin's emitter writes: the local and global graph settings
 exactly as the Graph component uses them. The caller owns the container: the graph doesn't redraw it on navigation or a
-resize. A theme change recolours it in place. Without a
+resize. A theme change recolours it in place (`window.quartzGraph.recolours` is true for graph versions that do). Without a
 director the local and global graphs behave exactly as before.
 
 ## Development

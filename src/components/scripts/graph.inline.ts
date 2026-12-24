@@ -2371,8 +2371,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
     //   onHover(id | null)      called, at the start of a frame, whenever the hovered node changes
     //   attach(handle)          called once before the first frame with the handle defined above
     // The API is ready once d3 has loaded; "quartz-graph:ready" is dispatched on `document` then.
+    // `recolours` says a theme change recolours a graph in place, so a caller needn't redraw it.
     window.quartzGraph = {
       version: 1,
+      recolours: true,
       render: function (container, slug, director) {
         return renderGraph(container, slug, undefined, director || {});
       },
