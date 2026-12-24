@@ -58,6 +58,7 @@ import {
   hoverTarget,
   labelScale,
   layoutNodeScale,
+  popScale,
   projectNodes,
   pullWeights,
   stepHighlight,
@@ -1079,6 +1080,21 @@ describe("lens", () => {
     expect(far.screen.labelRange).toBe(0);
     projectNodes([near, far], fit, lens("focus"), { ...effect, labelRadius: 0 });
     expect(far.screen.labelRange).toBe(1);
+  });
+
+  it("draws a node being revealed only as far as it has faded in, popping if it pops", () => {
+    const fit = { k: 1, x: W / 2 - 5, y: H / 2 + 5 };
+    const n = renderNode("a", 5, -5, red);
+    n.reveal = 0.5;
+    projectNodes([n], fit, lens("focus"));
+    expect(n.screen.visibility).toBeCloseTo(0.5);
+    expect(n.screen.scale).toBeCloseTo(2.5);
+    n.revealPop = true;
+    projectNodes([n], fit, lens("focus"));
+    expect(n.screen.scale).toBeCloseTo(2.5 * popScale(0.5));
+    expect(popScale(0)).toBeCloseTo(0);
+    expect(popScale(0.8)).toBeGreaterThan(1);
+    expect(popScale(1)).toBe(1);
   });
 
   it("draws nodes smaller when a big layout is squeezed to fit, but not as much smaller", () => {

@@ -142,6 +142,17 @@ interface GraphForceOptions {
     hoverSettleFade: number;
 }
 
+/** Graph settings: the plain options, plus the `display` and `forces` groups. */
+interface GraphSettings {
+    display: GraphDisplayOptions;
+    forces: GraphForceOptions;
+}
+/** Graph settings to lay over `C`: any of its options, and any keys of each group. */
+type GraphSettingsOverrides<C extends GraphSettings> = Partial<Omit<C, "display" | "forces">> & {
+    display?: Partial<GraphDisplayOptions>;
+    forces?: Partial<GraphForceOptions>;
+};
+
 interface D3Config {
     /**
      * Let a mouse move nodes around, under the "focus" lens. Always off on touch screens: a finger
@@ -203,10 +214,7 @@ interface D3Config {
     display: GraphDisplayOptions;
     forces: GraphForceOptions;
 }
-type PartialD3Config = Partial<Omit<D3Config, "display" | "forces">> & {
-    display?: Partial<GraphDisplayOptions>;
-    forces?: Partial<GraphForceOptions>;
-};
+type PartialD3Config = GraphSettingsOverrides<D3Config>;
 interface GraphOptions {
     localGraph?: PartialD3Config;
     globalGraph?: PartialD3Config;

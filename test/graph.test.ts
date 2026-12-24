@@ -5,6 +5,7 @@ import Graph, {
   sizeStyle,
   type D3Config,
 } from "../src/components/Graph";
+import { defaultDisplayOptions, defaultForceOptions } from "../src/components/scripts/obsidian";
 
 describe("Graph Component", () => {
   it("should create a Graph component with default options", () => {
@@ -57,43 +58,8 @@ describe("mergeGraphConfig", () => {
     showTags: true,
     tagToggle: true,
     showExternalLinks: true,
-    display: {
-      arrows: false,
-      textFadeThreshold: 0,
-      labelWidth: 10,
-      nodeSize: 1,
-      linkThickness: 1,
-      imageSize: 2,
-      organic: true,
-      organicStyle: "cells",
-      cellSize: 10,
-      organicBlend: 1,
-      organicGlow: 0.25,
-      lens: "auto",
-      lensMagnification: 5,
-      lensReach: 50,
-      lensPull: 0.4,
-      lensLinkPull: 0.5,
-      lensLinkPullRadius: 100,
-      lensInset: 24,
-      lensHideScale: 0.9,
-      lensLabelRadius: 160,
-      lensSmoothing: 0.7,
-      lensTransition: 400,
-      lensSpread: 44,
-      hoverLinkSlack: 14,
-      hoverShift: 1,
-      hoverFade: 250,
-    },
-    forces: {
-      centreForce: 0.52,
-      repelForce: 10,
-      linkForce: 1,
-      linkDistance: 250,
-      hoverRestHold: 1000,
-      hoverFocusHold: 2000,
-      hoverSettleFade: 1000,
-    },
+    display: defaultDisplayOptions,
+    forces: defaultForceOptions,
   };
 
   it("keeps defaults for display and forces keys that are not overridden", () => {

@@ -26,11 +26,6 @@ export function centredSquare(rect: SourceRect): SourceRect {
   };
 }
 
-/** The largest centred square of a `width` x `height` image, so it covers a node without being stretched. */
-export function coverSquare(width: number, height: number): SourceRect {
-  return centredSquare({ x: 0, y: 0, width, height });
-}
-
 /** Alpha (0 to 255) above which a pixel counts as part of the picture rather than its margin. */
 const OPAQUE = 8;
 
@@ -183,7 +178,7 @@ const PROBE = 128;
 export function renderImageLayer(
   image: HTMLImageElement,
   size: number,
-  fit: ImageFit = { shape: "disc", ring: 0 },
+  fit: ImageFit,
 ): HTMLCanvasElement | null {
   // Everything is drawn with the whole image mapped onto a box of its shape. The image has its
   // own size (see `sizedSvg`), or the box is square.

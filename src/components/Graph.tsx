@@ -14,8 +14,10 @@ import {
   type GraphDisplayOptions,
   type GraphForceOptions,
 } from "./scripts/obsidian";
+import { mergeGraphConfig, type GraphSettingsOverrides } from "./scripts/shared";
 
 export type { GraphDisplayOptions, GraphForceOptions };
+export { mergeGraphConfig };
 
 export interface D3Config {
   /**
@@ -79,61 +81,36 @@ export interface D3Config {
   forces: GraphForceOptions;
 }
 
-export type PartialD3Config = Partial<Omit<D3Config, "display" | "forces">> & {
-  display?: Partial<GraphDisplayOptions>;
-  forces?: Partial<GraphForceOptions>;
-};
+export type PartialD3Config = GraphSettingsOverrides<D3Config>;
 
 export interface GraphOptions {
   localGraph?: PartialD3Config;
   globalGraph?: PartialD3Config;
 }
 
-const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
-  localGraph: {
-    drag: true,
-    zoom: true,
-    depth: 1,
-    scale: 1,
-    fontSize: 0.6,
-    showTags: true,
-    tagToggle: true,
-    showExternalLinks: true,
-    showLinkImages: true,
-    removeTags: [],
-    hover: true,
-    focusOnHover: false,
-    tapAction: "open",
-    display: defaultDisplayOptions,
-    forces: defaultForceOptions,
-  },
-  globalGraph: {
-    drag: true,
-    zoom: true,
-    depth: -1,
-    scale: 1,
-    fontSize: 0.6,
-    showTags: true,
-    tagToggle: true,
-    showExternalLinks: true,
-    showLinkImages: true,
-    removeTags: [],
-    hover: true,
-    focusOnHover: true,
-    tapAction: "select",
-    display: defaultDisplayOptions,
-    forces: defaultForceOptions,
-  },
+const localGraphDefaults: D3Config = {
+  drag: true,
+  zoom: true,
+  depth: 1,
+  scale: 1,
+  fontSize: 0.6,
+  showTags: true,
+  tagToggle: true,
+  showExternalLinks: true,
+  showLinkImages: true,
+  removeTags: [],
+  hover: true,
+  focusOnHover: false,
+  tapAction: "open",
+  display: defaultDisplayOptions,
+  forces: defaultForceOptions,
 };
 
-export function mergeGraphConfig(defaults: D3Config, overrides?: PartialD3Config): D3Config {
-  return {
-    ...defaults,
-    ...overrides,
-    display: { ...defaults.display, ...overrides?.display },
-    forces: { ...defaults.forces, ...overrides?.forces },
-  };
-}
+const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
+  localGraph: localGraphDefaults,
+  // The whole graph, focusing on a hovered neighbourhood, and taps select.
+  globalGraph: { ...localGraphDefaults, depth: -1, focusOnHover: true, tapAction: "select" },
+};
 
 /** A CSS length for a size option: numbers are pixels; empty or invalid values give undefined. */
 export function cssLength(value: unknown): string | undefined {

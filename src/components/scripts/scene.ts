@@ -145,6 +145,13 @@ export interface RenderNode {
    * out, nothing is pinned.
    */
   labelPin?: number;
+  /**
+   * How far the node has faded in since a director revealed it, 0 to 1; `projectNodes` draws (and
+   * so hit-tests) it only that far. Left out, it is fully in.
+   */
+  reveal?: number;
+  /** Whether the node pops in as it fades in, growing past its size and back (see `popScale`). */
+  revealPop?: boolean;
   /** True for the hovered node and its neighbours. */
   active: boolean;
   /**
@@ -283,7 +290,20 @@ export interface LensEffect {
 
 export const NO_LENS_EFFECT: LensEffect = { hideScale: 0, labelRadius: 0 };
 
-/** Runs every node through the fit and the lens, filling in its `screen` position. */
+/**
+ * How big a node popping in is drawn, `t` (0 to 1) of the way in: from nothing, past its size (by
+ * about a tenth) and back (an ease-out-back curve).
+ */
+export function popScale(t: number): number {
+  const c = 1.70158;
+  const u = t - 1;
+  return Math.max(0, 1 + (c + 1) * u * u * u + c * u * u);
+}
+
+/**
+ * Runs every node through the fit and the lens, filling in its `screen` position. A node still
+ * fading in after being revealed is shown only as far as it is (see `RenderNode.reveal`).
+ */
 export function projectNodes(
   nodes: RenderNode[],
   fit: Fit,
@@ -297,6 +317,11 @@ export function projectNodes(
     s.visibility = visibility(s.scale, effect.hideScale);
     s.scale *= base;
     s.labelRange = labelRange(Math.hypot(s.x - lens.cx, s.y - lens.cy), effect.labelRadius);
+    const reveal = n.reveal ?? 1;
+    if (reveal < 1) {
+      s.visibility *= smoothstep(0, 1, reveal);
+      if (n.revealPop) s.scale *= popScale(reveal);
+    }
   }
 }
 
@@ -577,26 +602,6 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   const putArrowColor = (d: Float32Array, o: number, link: RenderLink) =>
     mixRgbInto(d, o, restArrowColor, palette.gray, highlightOf(link));
 
-  // Links as plain lines, each in front as soon as it is highlighted.
-  const pushLines = () => {
-    scene.lineHalfWidth = opts.linkThickness / 2;
-    if (!(opts.linkThickness > 0)) return;
-    for (const link of links) {
-      if (!link.drawLine) continue;
-      const v = Math.min(link.source.screen.visibility, link.target.screen.visibility);
-      if (v <= HIDDEN) continue;
-      const lines = layerOf(link).lines;
-      const o = lines.alloc();
-      const d = lines.data;
-      d[o] = link.source.screen.x;
-      d[o + 1] = link.source.screen.y;
-      d[o + 2] = link.target.screen.x;
-      d[o + 3] = link.target.screen.y;
-      putLinkColor(d, o + 4, link);
-      d[o + 7] = v;
-    }
-  };
-
   if (opts.organic) {
     const style: OrganicStyle = opts.organicStyle === "cells" ? "cells" : "goo";
     scene.membrane = {
@@ -604,22 +609,17 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       blend: BASE_BLEND_PX * opts.organicBlend,
       edgeWidth: Math.max(opts.linkThickness, 0.5) / 2,
     };
+    scene.lineHalfWidth = 0;
     // Only the background has a halo, so the highlight's edges stay crisp against it.
     scene.layers[RECEDING].glow = 0;
     scene.layers[BACKGROUND].glow = opts.organicGlow;
     scene.layers[HIGHLIGHT].glow = 0;
-  } else {
-    scene.membrane = null;
-  }
-
-  if (scene.membrane) {
     // Each layer's nodes and links merge into its own membrane. With cells, a node's blob is its
     // cell, bigger than the node and lighter, so the node stands out inside it: the colour of a
     // link, a little darker when highlighted, tinted like the node.
-    const cells = scene.membrane.style === "cells";
+    const cells = style === "cells";
     const grow = cells ? Math.max(0, opts.cellSize ?? DEFAULT_CELL_PX) : 0;
     const litCell = mixRgb(palette.lightgray, palette.gray, 0.3);
-    scene.lineHalfWidth = 0;
     for (const n of nodes) {
       const v = n.screen.visibility;
       if (v <= HIDDEN) continue;
@@ -644,8 +644,8 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
         }
         mixRgbInto(d, o + 7, restLinkColor, litCell, highlightOf(n));
         for (let k = 0; k < 3; k++) {
-          const own = n.stroke[k]! + (palette.light[k]! - n.stroke[k]!) * dim;
-          d[o + 7 + k] = d[o + 7 + k]! + (own - d[o + 7 + k]!) * CELL_TINT;
+          const own = lerp(n.stroke[k]!, palette.light[k]!, dim);
+          d[o + 7 + k] = lerp(d[o + 7 + k]!, own, CELL_TINT);
         }
         const c = layer.cells.alloc();
         const e = layer.cells.data;
@@ -680,7 +680,25 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       });
     }
   } else {
-    pushLines();
+    // Links as plain lines, each in front as soon as it is highlighted.
+    scene.membrane = null;
+    scene.lineHalfWidth = opts.linkThickness / 2;
+    if (opts.linkThickness > 0) {
+      for (const link of links) {
+        if (!link.drawLine) continue;
+        const v = Math.min(link.source.screen.visibility, link.target.screen.visibility);
+        if (v <= HIDDEN) continue;
+        const lines = layerOf(link).lines;
+        const o = lines.alloc();
+        const d = lines.data;
+        d[o] = link.source.screen.x;
+        d[o + 1] = link.source.screen.y;
+        d[o + 2] = link.target.screen.x;
+        d[o + 3] = link.target.screen.y;
+        putLinkColor(d, o + 4, link);
+        d[o + 7] = v;
+      }
+    }
   }
 
   if (opts.arrows) {

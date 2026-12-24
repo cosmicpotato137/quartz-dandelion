@@ -14,7 +14,6 @@ import {
 } from "../src/emitter";
 import {
   centredSquare,
-  coverSquare,
   fitRadius,
   imageLayerSize,
   loadImage,
@@ -210,8 +209,18 @@ describe("buildGraphModel with link images", () => {
 
 describe("image layers", () => {
   it("crops images to their centred square", () => {
-    expect(coverSquare(200, 100)).toEqual({ x: 50, y: 0, width: 100, height: 100 });
-    expect(coverSquare(60, 90)).toEqual({ x: 0, y: 15, width: 60, height: 60 });
+    expect(centredSquare({ x: 0, y: 0, width: 200, height: 100 })).toEqual({
+      x: 50,
+      y: 0,
+      width: 100,
+      height: 100,
+    });
+    expect(centredSquare({ x: 0, y: 0, width: 60, height: 90 })).toEqual({
+      x: 0,
+      y: 15,
+      width: 60,
+      height: 60,
+    });
     expect(centredSquare({ x: 10, y: 20, width: 30, height: 50 })).toEqual({
       x: 10,
       y: 30,

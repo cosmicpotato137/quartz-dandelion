@@ -52,7 +52,7 @@ export interface Projected {
 }
 
 /** The canvas margin in effect: `lens.margin`, but never more than half the canvas. */
-function effectiveMargin(lens: Lens): number {
+export function effectiveMargin(lens: Lens): number {
   return Math.min(lens.margin, lens.width / 2, lens.height / 2);
 }
 
@@ -215,14 +215,19 @@ export function keepBox(lens: Lens, fraction: number): [number, number, number, 
   ];
 }
 
+/** The lens scale at and below which `visibility` has hidden a node altogether. */
+export function goneScale(hideScale: number): number {
+  return (2 / 3) * hideScale;
+}
+
 /**
  * How much of a node is left once the lens has shrunk it to `lensScale` times its size in the plain
  * layout. Nodes are fully shown down to `hideScale`, fade out below it, and are gone at two thirds
- * of it. A `hideScale` of 0 never hides anything.
+ * of it (`goneScale`). A `hideScale` of 0 never hides anything.
  */
 export function visibility(lensScale: number, hideScale: number): number {
   if (!(hideScale > 0)) return 1;
-  return smoothstep((2 / 3) * hideScale, hideScale, lensScale);
+  return smoothstep(goneScale(hideScale), hideScale, lensScale);
 }
 
 /** Distance from point (x, y) to the rectangle (left, top, right, bottom); 0 inside it. */

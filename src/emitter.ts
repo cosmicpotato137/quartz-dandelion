@@ -9,9 +9,7 @@ import type {
 } from "@quartz-community/types";
 import { joinSegments, simplifySlug } from "@quartz-community/utils";
 import { resolveGraphOptions, type GraphOptions } from "./components/Graph";
-
-/** Where the emitter writes the external links, relative to the output directory. */
-export const externalLinksSlug = "static/graphExternalLinks";
+import { externalLinksSlug, graphConfigSlug, linkImagesSlug } from "./components/scripts/shared";
 
 export interface ExternalLink {
   /** The link's URL, without its `#fragment`. */
@@ -22,16 +20,6 @@ export interface ExternalLink {
 
 /** External links of each page, keyed by full slug. Pages without any are left out. */
 export type ExternalLinksIndex = Record<string, ExternalLink[]>;
-
-/**
- * Where the emitter writes the local and global graph settings (as the Graph component draws them
- * with), relative to the output directory: graphs drawn through the scripting API can start from
- * them, so they look and behave exactly like the site's own.
- */
-export const graphConfigSlug = "static/graphConfig";
-
-/** Where the emitter writes the link images, relative to the output directory. */
-export const linkImagesSlug = "static/graphLinkImages";
 
 /**
  * The image to draw as each node that some page links to with an image inside the link, keyed by
@@ -46,6 +34,25 @@ const otherScheme = /^([a-z][a-z\d+\-.]*:|\/\/)/i;
 // Page-relative paths are resolved against the page's URL, as Quartz's link crawler does.
 function pageUrl(slug: string): string {
   return "https://quartz.invalid/" + simplifySlug(slug).replace(/^\/+/, "");
+}
+
+/** `url` without its `#fragment`. */
+function withoutFragment(url: string): string {
+  return url.split("#")[0] ?? url;
+}
+
+/** `text` with its whitespace runs collapsed to single spaces, and trimmed. */
+function collapseSpace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Every listed page's tree and slug. */
+function* listedPages(content: ProcessedContent[]): Generator<[Root, string]> {
+  for (const [tree, file] of content) {
+    const data = file.data ?? {};
+    if ((data as { unlisted?: unknown }).unlisted === true || !data.slug) continue;
+    yield [tree, data.slug];
+  }
 }
 
 function textContent(node: Element | ElementContent): string {
@@ -85,7 +92,7 @@ function firstImage(el: Element): Element | null {
 /** The alt text of the first image inside `el`, or "". */
 function imageAlt(el: Element): string {
   const alt = firstImage(el)?.properties?.alt;
-  return typeof alt === "string" ? alt.replace(/\s+/g, " ").trim() : "";
+  return typeof alt === "string" ? collapseSpace(alt) : "";
 }
 
 /**
@@ -110,7 +117,7 @@ export function resolveImageSrc(src: string, slug: string): string | null {
 export function linkTarget(el: Element, slug: string): string | null {
   const href = el.properties?.href;
   if (typeof href !== "string" || href === "" || href.startsWith("#")) return null;
-  if (httpUrl.test(href)) return href.split("#")[0] ?? href;
+  if (httpUrl.test(href)) return withoutFragment(href);
   if (otherScheme.test(href)) return null;
   // Quartz's link crawler records the full slug of every internal link it resolves.
   const dataSlug = el.properties?.["data-slug"] ?? el.properties?.dataSlug;
@@ -152,10 +159,8 @@ export function collectLinkImages(tree: Root, slug: string): Map<string, string>
 /** Gathers the link images of every listed page. The first page to give a node an image wins. */
 export function buildLinkImagesIndex(content: ProcessedContent[]): LinkImagesIndex {
   const index: LinkImagesIndex = {};
-  for (const [tree, file] of content) {
-    const data = file.data ?? {};
-    if ((data as { unlisted?: unknown }).unlisted === true || !data.slug) continue;
-    for (const [target, src] of collectLinkImages(tree, data.slug)) {
+  for (const [tree, slug] of listedPages(content)) {
+    for (const [target, src] of collectLinkImages(tree, slug)) {
       if (!Object.prototype.hasOwnProperty.call(index, target)) index[target] = src;
     }
   }
@@ -170,11 +175,11 @@ export function collectExternalLinks(tree: Root): ExternalLink[] {
     const href = el.properties?.href;
     if (typeof href !== "string" || !httpUrl.test(href)) return;
 
-    const url = href.split("#")[0] ?? href;
+    const url = withoutFragment(href);
     if (links.has(url)) return;
 
     // A link that is only an image is labelled with the image's alt text, if it has any.
-    const text = textContent(el).replace(/\s+/g, " ").trim() || imageAlt(el);
+    const text = collapseSpace(textContent(el)) || imageAlt(el);
     links.set(url, text && text !== href && text !== url ? text : fallbackLabel(url));
   });
   return Array.from(links, ([url, text]) => ({ url, text }));
@@ -183,12 +188,10 @@ export function collectExternalLinks(tree: Root): ExternalLink[] {
 /** Gathers the external links of every listed page. */
 export function buildExternalLinksIndex(content: ProcessedContent[]): ExternalLinksIndex {
   const index: ExternalLinksIndex = {};
-  for (const [tree, file] of content) {
-    const data = file.data ?? {};
-    if ((data as { unlisted?: unknown }).unlisted === true || !data.slug) continue;
+  for (const [tree, slug] of listedPages(content)) {
     const links = collectExternalLinks(tree);
     if (links.length > 0) {
-      index[data.slug] = links;
+      index[slug] = links;
     }
   }
   return index;
@@ -213,20 +216,20 @@ export const GraphExternalLinks: QuartzEmitterPlugin<Partial<GraphOptions>> = (o
     return fp;
   }
 
-  const emitAll = async (ctx: BuildCtx, content: ProcessedContent[]): Promise<FilePath[]> => {
-    const written: FilePath[] = [await write(ctx, graphConfigSlug, resolveGraphOptions(opts))];
+  const emitAll = (ctx: BuildCtx, content: ProcessedContent[]): Promise<FilePath[]> => {
+    const files = [write(ctx, graphConfigSlug, resolveGraphOptions(opts))];
     if (externalEnabled) {
-      written.push(await write(ctx, externalLinksSlug, buildExternalLinksIndex(content)));
+      files.push(write(ctx, externalLinksSlug, buildExternalLinksIndex(content)));
     }
     if (imagesEnabled) {
-      written.push(await write(ctx, linkImagesSlug, buildLinkImagesIndex(content)));
+      files.push(write(ctx, linkImagesSlug, buildLinkImagesIndex(content)));
     }
-    return written;
+    return Promise.all(files);
   };
 
   return {
     name: "GraphExternalLinks",
-    emit: (ctx, content) => emitAll(ctx, content),
-    partialEmit: (ctx, content) => emitAll(ctx, content),
+    emit: emitAll,
+    partialEmit: emitAll,
   };
 };

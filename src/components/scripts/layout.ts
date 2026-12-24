@@ -382,21 +382,58 @@ export function settleForce(): SettleForce {
 /** World-space box: left, top, right, bottom. */
 export type Box = [number, number, number, number];
 
-/** Keeps the hovered group, bar pinned nodes, inside a box. */
-export interface BoundsForce extends Force {
-  /** Confine the nodes in `focusIds` to `box`; no box (or no IDs) confines nothing. */
-  setBounds(focusIds: Set<string>, box: Box | null): void;
-  /** Whether any confined node is outside the box by more than `tolerance`. */
+/** A force that nudges nodes towards where they should be; see `nudgeForce`. */
+interface NudgeForce extends Force {
+  /** Whether any node is further than `tolerance` from where it should be. */
   outside(tolerance?: number): boolean;
 }
 
 /**
+ * Moves each node `strength` of `offset(node)` (from where it is to where it should be; zero leaves
+ * it be) per tick, while `active()`. It isn't scaled by alpha, so, run after `settleForce`, it
+ * still works once the rest of the physics has been brought to a stop. `beyond` says whether an
+ * offset is further than a tolerance, for `outside`.
+ */
+function nudgeForce(
+  strength: number,
+  active: () => boolean,
+  offset: (node: GraphNode) => [number, number],
+  beyond: (dx: number, dy: number, tolerance: number) => boolean,
+): NudgeForce {
+  let nodes: GraphNode[] = [];
+  const force = ((_alpha: number) => {
+    if (!active()) return;
+    for (const node of nodes) {
+      const [dx, dy] = offset(node);
+      if (dx !== 0) node.vx = (node.vx ?? 0) + dx * strength;
+      if (dy !== 0) node.vy = (node.vy ?? 0) + dy * strength;
+    }
+  }) as NudgeForce;
+  force.initialize = (all) => {
+    nodes = all;
+  };
+  force.outside = (tolerance = 0) => {
+    if (!active()) return false;
+    for (const node of nodes) {
+      const [dx, dy] = offset(node);
+      if (beyond(dx, dy, tolerance)) return true;
+    }
+    return false;
+  };
+  return force;
+}
+
+/** Keeps the hovered group, bar pinned nodes, inside a box. */
+export interface BoundsForce extends NudgeForce {
+  /** Confine the nodes in `focusIds` to `box`; no box (or no IDs) confines nothing. */
+  setBounds(focusIds: Set<string>, box: Box | null): void;
+}
+
+/**
  * Pushes each confined node that has strayed outside the box back towards it, by `strength` of the
- * distance per tick. It isn't scaled by alpha, and runs after `settleForce`, so it still works once
- * the rest of the physics has been brought to a stop.
+ * distance per tick (see `nudgeForce`).
  */
 export function boundsForce(strength = 0.25): BoundsForce {
-  let nodes: GraphNode[] = [];
   let focusIds = new Set<string>();
   let box: Box | null = null;
   // How far the node last passed to `excess` is outside the box; reused, as it runs every tick.
@@ -413,17 +450,12 @@ export function boundsForce(strength = 0.25): BoundsForce {
     return ex;
   };
 
-  const force = ((_alpha: number) => {
-    if (!box) return;
-    for (const node of nodes) {
-      const [dx, dy] = excess(node);
-      if (dx !== 0) node.vx = (node.vx ?? 0) + dx * strength;
-      if (dy !== 0) node.vy = (node.vy ?? 0) + dy * strength;
-    }
-  }) as BoundsForce;
-  force.initialize = (all) => {
-    nodes = all;
-  };
+  const force = nudgeForce(
+    strength,
+    () => box !== null,
+    excess,
+    (dx, dy, tolerance) => Math.abs(dx) > tolerance || Math.abs(dy) > tolerance,
+  ) as BoundsForce;
   force.setBounds = (ids, next) => {
     focusIds = ids;
     box =
@@ -434,14 +466,6 @@ export function boundsForce(strength = 0.25): BoundsForce {
       next[1] <= next[3]
         ? next
         : null;
-  };
-  force.outside = (tolerance = 0) => {
-    if (!box) return false;
-    for (const node of nodes) {
-      const [dx, dy] = excess(node);
-      if (Math.abs(dx) > tolerance || Math.abs(dy) > tolerance) return true;
-    }
-    return false;
   };
   return force;
 }
@@ -590,23 +614,20 @@ export function ringSlots(
 }
 
 /** Spreads the hovered node's neighbours evenly round it. */
-export interface RingForce extends Force {
+export interface RingForce extends NudgeForce {
   /**
    * Draw each node in `slots` towards its place round `hub`, `radii[slot.ring]` world units away.
    * No hub or no slots spreads nothing.
    */
   setRing(hub: GraphNode | null, slots: Map<string, RingSlot> | null, radii: number[]): void;
-  /** Whether any node is further than `tolerance` from its place. */
-  outside(tolerance?: number): boolean;
 }
 
 /**
  * Pulls each spread node towards its place by `strength` of the distance per tick. Like
- * `boundsForce`, it isn't scaled by alpha and runs after `settleForce`, so the ring still forms
- * once the rest of the physics has stopped. Pinned nodes are left where they are.
+ * `boundsForce`, it is a `nudgeForce`, so the ring still forms once the rest of the physics has
+ * stopped. Pinned nodes are left where they are.
  */
 export function ringForce(strength = 0.1): RingForce {
-  let nodes: GraphNode[] = [];
   let hub: GraphNode | null = null;
   let slots: Map<string, RingSlot> | null = null;
   let radii: number[] = [];
@@ -624,17 +645,12 @@ export function ringForce(strength = 0.1): RingForce {
     return off;
   };
 
-  const force = ((_alpha: number) => {
-    if (!hub || !slots) return;
-    for (const node of nodes) {
-      const [dx, dy] = offset(node);
-      if (dx !== 0) node.vx = (node.vx ?? 0) + dx * strength;
-      if (dy !== 0) node.vy = (node.vy ?? 0) + dy * strength;
-    }
-  }) as RingForce;
-  force.initialize = (all) => {
-    nodes = all;
-  };
+  const force = nudgeForce(
+    strength,
+    () => hub !== null && slots !== null,
+    offset,
+    (dx, dy, tolerance) => Math.hypot(dx, dy) > tolerance,
+  ) as RingForce;
   force.setRing = (nextHub, nextSlots, nextRadii) => {
     const ok =
       nextHub &&
@@ -645,14 +661,6 @@ export function ringForce(strength = 0.1): RingForce {
     hub = ok ? nextHub : null;
     slots = ok ? nextSlots : null;
     radii = ok ? nextRadii : [];
-  };
-  force.outside = (tolerance = 0) => {
-    if (!hub || !slots) return false;
-    for (const node of nodes) {
-      const [dx, dy] = offset(node);
-      if (Math.hypot(dx, dy) > tolerance) return true;
-    }
-    return false;
   };
   return force;
 }

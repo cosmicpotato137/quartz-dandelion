@@ -170,6 +170,18 @@ function setupResources(
   const unitQuad = staticBuffer([0, 0, 1, 0, 0, 1, 1, 1]);
   const dart = staticBuffer([0, 0, -4, -2, -3, 0, 0, 0, -3, 0, -4, 2]);
 
+  function program(vs: string, fs: string, names: string[]): Program {
+    const p = compile(gl, vs, fs);
+    return { program: p, vao: gl.createVertexArray(), u: uniforms(gl, p, names) };
+  }
+  // Binds `vao` with `shape`'s corners as attribute 0, and leaves it bound.
+  function bindShape(vao: WebGLVertexArrayObject, shape: WebGLBuffer) {
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, shape);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  }
+
   function pass(
     vs: string,
     fs: string,
@@ -178,12 +190,8 @@ function setupResources(
     attrs: Attr[],
     names: string[],
   ): Pass {
-    const program = compile(gl, vs, fs);
-    const vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, shape);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    const p = program(vs, fs, [...VIEW_UNIFORMS, ...names]);
+    bindShape(p.vao, shape);
     const instances = gl.createBuffer();
     buffers.push(instances);
     gl.bindBuffer(gl.ARRAY_BUFFER, instances);
@@ -193,7 +201,7 @@ function setupResources(
       gl.vertexAttribDivisor(loc, 1);
     }
     gl.bindVertexArray(null);
-    return { program, vao, instances, u: uniforms(gl, program, [...VIEW_UNIFORMS, ...names]) };
+    return { ...p, instances };
   }
 
   const line = pass(
@@ -268,11 +276,6 @@ function setupResources(
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return t;
   }
-  function program(vs: string, fs: string, names: string[]): Program {
-    const p = compile(gl, vs, fs);
-    return { program: p, vao: gl.createVertexArray(), u: uniforms(gl, p, names) };
-  }
-
   // Integer targets and a float depth buffer for the walls between cells; null if they won't do.
   function setupCells(): Cells | null {
     const ids: [WebGLTexture, WebGLTexture] = [target(gl.R32UI), target(gl.R32UI)];
@@ -303,10 +306,7 @@ function setupResources(
       "u_reach",
       "u_depthScale",
     ]);
-    gl.bindVertexArray(cellPass.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, centredQuad);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    bindShape(cellPass.vao, centredQuad);
     gl.bindVertexArray(null);
     return { pass: cellPass, ids, fbos, depth, data: [] };
   }
@@ -390,7 +390,7 @@ export function createRenderer(
   width: number,
   height: number,
   dpr: number,
-  style: OrganicStyle | null = "goo",
+  style: OrganicStyle | null,
 ): Renderer | null {
   const pixelWidth = Math.max(1, Math.round(width * dpr));
   const pixelHeight = Math.max(1, Math.round(height * dpr));
