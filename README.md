@@ -451,9 +451,11 @@ plugins:
         height: 85vh
 ```
 
-Left unset, the local graph fills the sidebar's width and is 250px tall, and the global graph is a square
-`min(80vw, 80vh)` (`min(90vw, 80vh)` on narrow screens). The lens is round, so a square shows it evenly in every
-direction. A size set here replaces the narrow-screen size too, and the global graph never grows past the screen.
+Left unset, both graphs are square. The local graph fills the sidebar's width, up to 24rem where the sidebar
+becomes a wide row on tablets, and the global graph is `min(80vw, 80vh)` (`min(90vw, 80vh)` on narrow screens). The
+lens is round, so a square shows it evenly in every direction. A local `width` alone keeps the graph square at that
+width; a `height` alone gives a full-width box that tall. A size set here replaces the narrow-screen size too, and the
+global graph never grows past the screen.
 The canvas is sized when the graph is drawn, so a size relative to the window applies on the next page load or
 navigation.
 
@@ -468,7 +470,7 @@ By default, the local graph:
 - Lens picked by device (`focus` with a mouse, `scroll` on touch)
 - Tags shown as nodes
 - External links shown as nodes
-- 250px height
+- Square, as wide as the sidebar (up to 24rem)
 - Displays on the right side of pages
 
 ### Global Graph

@@ -20,6 +20,12 @@
   }
 }
 
+// Below the desktop breakpoint Quartz lays the right sidebar out as a row and caps each item at
+// 24rem tall, which the title plus a 24rem square would overflow. The square is capped instead.
+.page > #quartz-body .sidebar.right > .graph {
+  max-height: none;
+}
+
 .graph {
   & > h3 {
     font-size: 1rem;
@@ -30,10 +36,18 @@
     border-radius: 5px;
     border: 1px solid var(--lightgray);
     box-sizing: border-box;
-    height: 250px;
+    // Square at every width, like the global graph: the lens is round. It fills the sidebar on
+    // desktop and phones, and stops at 24rem where the sidebar becomes a wide row (tablets).
+    width: min(100%, 24rem);
+    aspect-ratio: 1;
     margin: 0.5em 0;
     position: relative;
     overflow: hidden;
+
+    // A height option alone keeps the full width, as before the box was square.
+    &[style*="height"]:not([style*="width"]) {
+      width: 100%;
+    }
 
     & > .global-graph-icon {
       @extend %graph-button;

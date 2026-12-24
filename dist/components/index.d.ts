@@ -202,13 +202,13 @@ interface D3Config {
     tapAction?: "open" | "select";
     /**
      * Width of the graph canvas: a number of pixels or any CSS length ("100%", "40rem", "90vw").
-     * Defaults to the full width of the sidebar for the local graph, and `min(80vw, 80vh)` (a
-     * square) for the global graph.
+     * Defaults to the full width of the sidebar, up to 24rem, for the local graph, and
+     * `min(80vw, 80vh)` for the global graph.
      */
     width?: number | string;
     /**
-     * Height of the graph canvas: a number of pixels or any CSS length. Defaults to 250px for the
-     * local graph, and the same as the width (a square) for the global graph.
+     * Height of the graph canvas: a number of pixels or any CSS length. Defaults to the same as the
+     * width (a square) for both graphs. A local height set alone keeps the full sidebar width.
      */
     height?: number | string;
     display: GraphDisplayOptions;
