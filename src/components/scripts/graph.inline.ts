@@ -963,10 +963,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // lets go of it. So does the mouse, on the focus lens, only once it moves onto the node or a
       // neighbour (handing the hover to the one under it) or presses on another node.
       var heldFocus = false;
-      // Whether a held focus only highlights: until the mouse goes over any node (or the focus is
-      // let go of), the physics runs as if nothing were hovered, with no pin, no group simulated
-      // apart and no settling. From then on it is simulated as any hover is.
-      var focusOnlyHighlights = false;
+      // While a director's focus is held, the physics doesn't follow the highlighted node: it acts
+      // as it would with no highlight, for the node the mouse is over (`heldPhysicsId`, null for
+      // none) and its neighbours (`heldPhysicsIds`). So the graph goes on being simulated as usual,
+      // and a node under the mouse is pinned and settles as a hovered node does, until the mouse
+      // leaves it.
+      var heldPhysicsId = null;
+      var heldPhysicsIds = new Set();
       // The node syncPhysics last pinned.
       var pinned = null;
       // The hovered node and its direct neighbours, from applyHover; empty when nothing is hovered.
@@ -995,17 +998,33 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         return hoveredNodeId !== null ? renderById.get(hoveredNodeId) || null : null;
       }
 
-      // The hovered RenderNode as the physics sees it: none while a held focus only highlights.
+      // The hovered RenderNode as the physics sees it: while a focus is held, the node the mouse
+      // is over (see `heldPhysicsId`), not the highlighted one.
       function physicsHovered() {
-        return focusOnlyHighlights ? null : hoveredNode();
+        if (!heldFocus) return hoveredNode();
+        return heldPhysicsId !== null ? renderById.get(heldPhysicsId) || null : null;
       }
 
-      // A held focus that only highlighted is simulated from now on as any hover is: its group
-      // gathers round where it is now, apart from the rest, and the physics settles from now.
-      function simulateFocus() {
-        if (!focusOnlyHighlights) return;
-        focusOnlyHighlights = false;
-        var hovered = hoveredNode();
+      // The neighbourhood the physics simulates apart from the rest while a node is hovered.
+      function physicsIds() {
+        return heldFocus ? heldPhysicsIds : activeIds;
+      }
+
+      // Node `id` and its direct neighbours, as applyHover finds them, without highlighting them.
+      function neighbourhood(id) {
+        var ids = new Set([id]);
+        for (var i = 0; i < renderLinks.length; i++) {
+          var link = renderLinks[i];
+          if (link.source.sim.id === id) ids.add(link.target.sim.id);
+          else if (link.target.sim.id === id) ids.add(link.source.sim.id);
+        }
+        return ids;
+      }
+
+      // Hands the physics what it hovers now, as updateHoverInfo does for a hover: the group
+      // gathers round where its node is now, and the physics settles from now.
+      function refocusPhysics() {
+        var hovered = physicsHovered();
         focusPoint =
           hovered && isFinite(hovered.sim.x) && isFinite(hovered.sim.y)
             ? [hovered.sim.x, hovered.sim.y]
@@ -1016,11 +1035,22 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         invalidate();
       }
 
-      // Lets go of a held focus: the node stays hovered (until something else is), simulated as usual.
+      // While a focus is held: the node the mouse is over now, for the physics (null: none).
+      function setHeldPhysics(id) {
+        if (id === heldPhysicsId) return;
+        heldPhysicsId = id;
+        heldPhysicsIds = id === null ? new Set() : neighbourhood(id);
+        refocusPhysics();
+      }
+
+      // Lets go of a held focus: the highlighted node stays hovered (until something else is),
+      // and the physics follows it as it does any hover.
       function releaseFocus() {
         if (!heldFocus) return;
         heldFocus = false;
-        simulateFocus();
+        heldPhysicsId = null;
+        heldPhysicsIds = new Set();
+        refocusPhysics();
       }
 
       // Wakes the physics to at least `alpha`.
@@ -1046,7 +1076,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           pin.fy = pin.y;
         }
         pinned = pin;
-        simulation.isolate(hovered || dragged ? activeIds : new Set(), !dragged);
+        simulation.isolate(hovered || dragged ? physicsIds() : new Set(), !dragged);
         simulation.focusCentre(hovered || dragged ? focusPoint : null);
         simulation.alphaTarget(dragged ? 0.3 : hovered ? 0.18 : 0);
         settleStart = performance.now();
@@ -1220,9 +1250,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           var released = false;
           if (heldFocus && lensMode === "focus") {
             var over = pickNode(p);
-            // Over any node, the held focus is simulated from now on, as a hover is.
-            if (over) simulateFocus();
             if (!over || !activeIds.has(over.sim.id)) {
+              // The physics follows the mouse as it would with no highlight.
+              setHeldPhysics(over && mouseHovers ? over.sim.id : null);
               canvas.style.cursor = cursorFor(over);
               return;
             }
@@ -1345,7 +1375,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         mouseOver = false;
         invalidate();
         if (lensMode === "scroll") canvas.style.cursor = "";
-        else if (!heldFocus) updateHoverInfo(null);
+        else if (heldFocus) setHeldPhysics(null);
+        else updateHoverInfo(null);
       }
 
       // The focus lens watches the mouse across the whole page, so it can start working before
@@ -1435,7 +1466,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // neighbours round to the open side instead of squeezing them against the rim. A spread on
       // the scroll lens places every neighbour itself, some of them out of sight, so it has none.
       function updateKeepBox() {
-        if (hoveredNodeId === null || spread || !(fit.k > 0)) {
+        if (!physicsHovered() || spread || !(fit.k > 0)) {
           simulation.focusBounds(null);
           return;
         }
@@ -1734,6 +1765,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         simulation.alpha(Math.max(alpha, 0.3));
         // A node revealed next to the hovered one joins its highlighted neighbourhood.
         activeIds = applyHover(renderNodes, renderLinks, hoveredNodeId);
+        if (heldPhysicsId !== null) heldPhysicsIds = neighbourhood(heldPhysicsId);
         respread();
         syncPhysics();
         invalidate();
@@ -1975,7 +2007,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         unfocus: function () {
           centreHover = false;
           heldFocus = false;
-          focusOnlyHighlights = false;
+          heldPhysicsId = null;
+          heldPhysicsIds = new Set();
           updateHoverInfo(null);
           velocity = [0, 0];
           if (lensMode === "scroll") panTarget = { at: defaultScrollFocus, release: true };
@@ -1983,9 +2016,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         },
         /**
          * Highlights node `id` (in play) as a hover or a tap selection does, whatever is under the
-         * mouse or the lens centre. Only the highlight: the physics goes on as with nothing
-         * hovered (no pin, no group simulated apart, no settling) until the mouse goes over any
-         * node, from when it is simulated as a hover is. On the scroll lens it is brought to the centre as a selecting
+         * mouse or the lens centre. Only the highlight: the physics goes on as it would with no
+         * highlight, following the node the mouse is over (pinned and settling as a hovered
+         * node does), or nothing. On the scroll lens it is brought to the centre as a selecting
          * tap brings a node, and followed until the next touch; the focus lens leaves the view as
          * it is. A touch lets go of it; with a mouse, only moving onto the node or one of its
          * neighbours (which hovers that one), or pressing on another node, does. Null clears it,
@@ -2000,12 +2033,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           if (!n || !isInPlay(id)) return;
           centreHover = false;
           heldFocus = true;
-          // Only highlighted, with the physics left as it is, until the mouse goes over a node.
-          focusOnlyHighlights = true;
+          // Only highlighted: the physics acts as with nothing hovered, until the mouse goes over
+          // a node.
+          heldPhysicsId = null;
+          heldPhysicsIds = new Set();
           updateHoverInfo(id);
           // Also when it was hovered already, so updateHoverInfo changed nothing.
-          respread();
-          syncPhysics();
+          refocusPhysics();
           velocity = [0, 0];
           if (lensMode === "scroll") {
             var node = n.sim;
@@ -2176,7 +2210,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // scroll lens's mouse rests at the centre, with the graph dragged and flung beneath it.
           // A followed node reaching the mouse is hovered without the mouse moving.
           if (heldFocus) {
-            // A director's focus holds the hover.
+            // A director's focus holds the highlight. The physics follows a node moving under the
+            // resting mouse, as a hover would, once the mouse is over one.
+            if (heldPhysicsId !== null && mousePoint && !pointer && lensMode === "focus") {
+              var under = pickNode(mousePoint);
+              setHeldPhysics(under ? under.sim.id : null);
+            }
           } else if (lensMode === "scroll") {
             if (centreHover) updateHoverInfo(centreHoverId());
           } else if (
