@@ -843,7 +843,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           var ks = spread ? fit.k : lerp(fit.k, targetFit().k, ease);
           var f = scrollFocus || defaultScrollFocus();
           moved = setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1]);
-        } else if (dragged || (hoveredNodeId !== null && !lensOutside)) {
+        } else if (dragged || (hoveredNodeId !== null && !lensOutside && hoverHoldsFit)) {
           // Hold the fit while dragging or hovering, so focus forces don't zoom the node back out.
           // Not while a director has the lens act as if the mouse were outside the canvas, where
           // nothing would be hovered to hold it: the whole graph stays fitted.
@@ -1592,6 +1592,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // Set by a director to have the focus lens behave as if the mouse were outside the canvas
       // (see `lensOutside` in the handle): { box: [half width, half height] or null, pull }.
       var lensOutside = null;
+      // Whether a hover holds the fit (see `hoverHoldsFit` in the handle).
+      var hoverHoldsFit = true;
       // Where the mouse last was on the page (client coordinates), so the lens can be re-aimed.
       var lastClient = null;
 
@@ -1926,6 +1928,19 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           var to = m == null ? baseMagnification : clamp(numberOr(m, baseMagnification), 1, 16);
           var ms = Math.max(0, numberOr(fade, lensTransition));
           zoom = { from: magnification, to: to, t: 0, ms: ms };
+          invalidate();
+        },
+        /** How much the lens magnifies at its centre now, part way through a `magnify` too. */
+        magnification: function () {
+          return magnification;
+        },
+        /**
+         * Whether hovering a node holds the fit on the focus lens (true, the default), so its focus
+         * forces don't zoom the graph out, or the whole graph stays fitted as nodes come and move
+         * (false), with the lens magnifying round the mouse as usual.
+         */
+        hoverHoldsFit: function (on) {
+          hoverHoldsFit = on !== false;
           invalidate();
         },
         /** Which lens the graph has: "focus" (follows the mouse) or "scroll" (touch screens). */
