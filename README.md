@@ -552,10 +552,6 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     // Magnify 1.5 times at the lens centre in place of lensMagnification (1: the plain fitted graph), easing there
     // over 1000 ms (default lensTransition); magnify(null) goes back to lensMagnification.
     graph.magnify(1.5, 1000);
-    graph.magnification(); // how much the lens magnifies now, part way through a magnify() too
-    // Keep the whole graph fitted while a node is hovered (by default a hover holds the fit, so the hovered node's
-    // focus forces don't zoom the graph out); hoverHoldsFit(true) goes back to that.
-    graph.hoverHoldsFit(false);
     graph.lensMode(); // "focus" (follows the mouse) or "scroll" (touch screens)
     // Clear a hover or tap selection; on touch screens, also ease back to the graph's centre.
     graph.unfocus();
