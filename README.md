@@ -598,8 +598,8 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     graph.reveal(["about", "notes"], { about: "intro/hi" }); // fade nodes in, each budding off its parent
     graph.reveal(["next"], "intro/hi", { fade: 250, pop: true }); // pop in: grow past full size, flung out
     graph.reveal(["more"], "intro/hi", { pop: true, centre: true }); // pop in at the middle of the canvas
-    // Lay nodes out unseen first: everything shown, and the view, holds still until the physics has cooled. Then each
-    // fades in the first time it is on the canvas, there and then or once the view moves to it.
+    // Lay nodes out unseen first, on a copy of the physics, while the graph on screen goes on as it was. Then they come
+    // into play there, the view staying where it is, and each fades in the first time it is on the canvas.
     graph.reveal(["far", "away"], { far: "about", away: "far" }, { whenSeen: true });
     // reveal() returns a promise that resolves once the nodes are in: faded in (with whenSeen, those on the canvas once
     // laid out), or the graph torn down.

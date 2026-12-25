@@ -93,10 +93,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
   // Nothing is held still until the first layout has cooled to this alpha, so the graph unfolds
   // from d3's starting spiral as a whole.
   var SIM_SETTLED_ALPHA = 0.05;
-  // While nodes revealed out of sight are laid out (see `whenSeen` in the handle), everything shown
-  // holds still, so nothing on screen moves: the physics is stepped as often as fits in this many
-  // milliseconds a frame, to get it over with.
-  var HIDDEN_LAYOUT_BUDGET = 8;
+  // Nodes revealed `whenSeen` are laid out on a copy of the physics, alongside the graph on screen:
+  // it is stepped (at least once) for up to this many milliseconds a frame.
+  var SHADOW_LAYOUT_BUDGET = 4;
+  // How warm the physics is made when those nodes come into play, already in their places: just
+  // enough for the graph to settle round them.
+  var SHADOW_INSERT_WARMTH = 0.05;
   // Focus lens edge pan: how fast the view moves with the mouse on the canvas edge, in lengths of
   // the canvas's shorter side per second.
   var EDGE_PAN_SPEED = 0.8;
@@ -960,10 +962,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           }
           // The scale follows the fit even while hovering, since the lens never leaves the centre
           // for it to zoom away from, but not while neighbours are spread: their rings, sized in
-          // layout pixels, would zoom the graph out and themselves further apart without end. Nor
-          // while nodes revealed out of sight are laid out, so what is shown stays put. The
+          // layout pixels, would zoom the graph out and themselves further apart without end. The
           // centre tracks the focus exactly, so dragging never lags.
-          var ks = spread || hiddenLayout ? fit.k : lerp(fit.k, targetFit().k, ease);
+          var ks = spread ? fit.k : lerp(fit.k, targetFit().k, ease);
           var f = scrollFocus || defaultScrollFocus();
           moved = setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1]);
         } else {
@@ -971,11 +972,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // even while hovering or dragging (a dragged node goes along, as it is held under the
           // pointer). The view follows it exactly, so it never lags behind the mouse.
           var panned = edgePan(dt);
-          if (dragged || (physicsHovered() && !lensOutside) || hiddenLayout) {
+          if (dragged || (physicsHovered() && !lensOutside)) {
             // Hold the fit's scale while dragging or hovering, so focus forces don't zoom the node
             // back out. Not while a director has the lens act as if the mouse were outside the
             // canvas, where nothing would be hovered to hold it: the whole graph stays fitted.
-            // Held too while nodes revealed out of sight are laid out, so what is shown stays put.
             if (panned) {
               var held = viewCentreFor(graphBounds(), fit.k);
               moved = setFit(fit.k, width / 2 - fit.k * held[0], height / 2 - fit.k * held[1]);
@@ -984,8 +984,14 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             var target = targetFit();
             var k = lerp(fit.k, target.k, ease);
             if (viewCentre) {
+              // Exactly where the mouse moved it, so the edge pan never lags; otherwise eased, as
+              // the graph's bounds change under it.
               var vc = viewCentreFor(graphBounds(), k);
-              moved = setFit(k, width / 2 - k * vc[0], height / 2 - k * vc[1]);
+              var vx = width / 2 - k * vc[0];
+              var vy = height / 2 - k * vc[1];
+              moved = panned
+                ? setFit(k, vx, vy)
+                : setFit(k, lerp(fit.x, vx, ease), lerp(fit.y, vy, ease));
             } else {
               moved = setFit(k, lerp(fit.x, target.x, ease), lerp(fit.y, target.y, ease));
             }
@@ -1858,12 +1864,14 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // Render nodes revealed `whenSeen` that have yet to be on the canvas: in play and laid out,
       // but drawn (and hit) not at all, nor their links, until then (see showSeen).
       var unseen = new Set();
-      // While nodes revealed `whenSeen` are laid out: { held: the nodes held still meanwhile,
-      // scrollFocus: whether the scroll lens's view was stopped following the middle of the graph
-      // for it }. Null otherwise.
-      var hiddenLayout = null;
+      // Nodes revealed `whenSeen` are first laid out on a copy of the physics (see
+      // startShadowLayout), one request at a time, while the graph on screen goes on as it was:
+      // the batch being laid out (null: none), and the requests waiting their turn ({ request,
+      // wait }).
+      var shadowLayout = null;
+      var shadowQueue = [];
       // Reveal requests whose promises are waiting for their nodes to be in: { nodes (render
-      // nodes), whenSeen, resolve }.
+      // nodes), whenSeen, pending (still being laid out), resolve }.
       var revealWaits = [];
       // The node drawn towards the mouse (see `follow` in the handle), how fast it may move, in
       // screen pixels per second, and the half width and height of the box round the canvas centre
@@ -2001,11 +2009,21 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         }
         var centroid = playCentroid();
         var added = 0;
-        var hidden = false;
         for (var r = 0; r < requests.length; r++) {
           var request = requests[r];
           var ids = request.ids;
-          var wait = { nodes: [], whenSeen: request.whenSeen, resolve: request.resolve };
+          var wait = {
+            nodes: [],
+            whenSeen: request.whenSeen,
+            pending: request.whenSeen,
+            resolve: request.resolve,
+          };
+          revealWaits.push(wait);
+          if (request.whenSeen) {
+            // Laid out on a copy of the physics first, then put in play (finishShadowLayout).
+            shadowQueue.push({ request: request, wait: wait });
+            continue;
+          }
           for (var i = 0; i < ids.length; i++) {
             var id = ids[i];
             var sim = simById.get(id);
@@ -2019,25 +2037,16 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             rn.revealMs = Math.max(0, numberOr(request.fade, revealFade));
             rn.revealPop = pop;
             rn.highlight = 0;
-            if (request.whenSeen) {
-              // Not drawn at all until it is first on the canvas, once laid out (see showSeen).
-              rn.reveal = 0;
-              unseen.add(rn);
-              hidden = true;
-            } else {
-              rn.reveal = rn.revealMs > 0 ? 0 : 1;
-              if (rn.reveal < 1) revealing = true;
-            }
+            rn.reveal = rn.revealMs > 0 ? 0 : 1;
+            if (rn.reveal < 1) revealing = true;
             wait.nodes.push(rn);
             added++;
           }
-          revealWaits.push(wait);
         }
+        if (!shadowLayout && shadowQueue.length > 0) startShadowLayout();
         if (added === 0) return;
-        // Warm enough for the new nodes to find their places, without shaking up the rest; nodes
-        // laid out out of sight get all of it, as everything shown holds still meanwhile.
-        rebuildPlay(hidden ? 1 : 0.3);
-        if (hidden) startHiddenLayout();
+        // Warm enough for the new nodes to find their places, without shaking up the rest.
+        rebuildPlay(0.3);
       }
 
       // The links drawn: those in play, less any to a node not yet seen, which come in with it.
@@ -2048,43 +2057,172 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         });
       }
 
-      // Starts laying out nodes revealed `whenSeen`: every other placed node in play holds still
-      // where it is (unless something holds it already), and so does the view, until the physics
-      // has cooled (see endHiddenLayout). Nothing on screen moves meanwhile.
-      function startHiddenLayout() {
-        if (!hiddenLayout) hiddenLayout = { held: [], scrollFocus: false };
+      // Starts laying out the next request's nodes revealed `whenSeen` on a copy of the physics: a
+      // copy of every placed node in play, held where it is, and one of each new node, budding off
+      // its parent as placeRevealed would place it. The graph on screen goes on as it was meanwhile
+      // (see stepShadowLayout); once the copy has cooled, the new nodes come into play where it put
+      // them (finishShadowLayout).
+      function startShadowLayout() {
+        var job = shadowQueue.shift();
+        var copyById = new Map();
+        var copies = [];
+        function copyOf(n) {
+          var c = {};
+          for (var key in n) c[key] = n[key];
+          delete c.index;
+          c.vx = 0;
+          c.vy = 0;
+          c.fx = null;
+          c.fy = null;
+          copyById.set(n.id, c);
+          copies.push(c);
+          return c;
+        }
+        // Where each node in play was, to move the new ones with the graph's drift meanwhile.
+        var shown = [];
         for (var i = 0; i < nodes.length; i++) {
           var n = nodes[i];
-          if (n.fx != null || !placed(n) || unseen.has(renderById.get(n.id))) continue;
-          n.fx = n.x;
-          n.fy = n.y;
-          hiddenLayout.held.push(n);
+          if (!placed(n)) continue;
+          var held = copyOf(n);
+          held.fx = n.x;
+          held.fy = n.y;
+          shown.push([n, n.x, n.y]);
         }
-        // The scroll lens's view follows the middle of the graph, which moves as the new nodes
-        // spread out, or eases there after an unfocus: it stays where it is instead.
-        if (lensMode === "scroll" && (!scrollFocus || (panTarget && panTarget.release))) {
-          scrollFocus = fitCentre();
-          if (panTarget && panTarget.release) panTarget = null;
-          hiddenLayout.scrollFocus = true;
+        var fresh = [];
+        var request = job.request;
+        for (var j = 0; j < request.ids.length; j++) {
+          var id = request.ids[j];
+          if (!simById.has(id) || inPlay.has(id) || copyById.has(id)) continue;
+          copyOf(simById.get(id));
+          fresh.push(id);
         }
+        // Each new node's neighbours, to bud it off one already placed when its parent isn't.
+        var near = new Map();
+        for (var l = 0; l < fullModel.links.length; l++) {
+          var link = fullModel.links[l];
+          var s0 = link.source.id;
+          var t0 = link.target.id;
+          if (!copyById.has(s0) || !copyById.has(t0)) continue;
+          if (!near.has(s0)) near.set(s0, []);
+          if (!near.has(t0)) near.set(t0, []);
+          near.get(s0).push(t0);
+          near.get(t0).push(s0);
+        }
+        var centroid = playCentroid();
+        var b = graphBounds();
+        var placedCopies = new Set(
+          shown.map(function (e) {
+            return e[0].id;
+          }),
+        );
+        for (var f = 0; f < fresh.length; f++) {
+          var c = copyById.get(fresh[f]);
+          var parentId = parentFrom(request.from, c.id);
+          var parent = placedCopies.has(parentId) ? copyById.get(parentId) : null;
+          var others = near.get(c.id) || [];
+          for (var o = 0; o < others.length && !parent; o++) {
+            if (placedCopies.has(others[o])) parent = copyById.get(others[o]);
+          }
+          var angle;
+          if (parent) {
+            angle =
+              centroid && Math.hypot(parent.x - centroid[0], parent.y - centroid[1]) >= 1
+                ? Math.atan2(parent.y - centroid[1], parent.x - centroid[0])
+                : Math.random() * 2 * Math.PI;
+            angle += (Math.random() - 0.5) * (Math.PI / 1.5);
+            var gap = parent.radius + c.radius + 4;
+            c.x = parent.x + Math.cos(angle) * gap;
+            c.y = parent.y + Math.sin(angle) * gap;
+          } else {
+            angle = Math.random() * 2 * Math.PI;
+            var out = isFinite(b.minX)
+              ? Math.hypot(b.maxX - b.minX, b.maxY - b.minY) / 2 + Math.max(baseLinkDistance, 30)
+              : Math.random() * 10;
+            c.x = (centroid ? centroid[0] : 0) + Math.cos(angle) * out;
+            c.y = (centroid ? centroid[1] : 0) + Math.sin(angle) * out;
+          }
+          placedCopies.add(c.id);
+        }
+        var links = [];
+        for (var k = 0; k < fullModel.links.length; k++) {
+          var fl = fullModel.links[k];
+          var cs = copyById.get(fl.source.id);
+          var ct = copyById.get(fl.target.id);
+          if (cs && ct) links.push({ source: cs, target: ct });
+        }
+        var sim = createSimulation(
+          d3,
+          { nodes: copies, links: links, linkKeys: fullModel.linkKeys },
+          simulationForces,
+        );
+        sim.stop();
+        sim.alpha(1);
+        shadowLayout = { sim: sim, copyById: copyById, fresh: fresh, shown: shown, job: job };
       }
 
-      // The nodes revealed `whenSeen` have found their places: lets go of what was held still for
-      // them. Each now fades in the first time it is on the canvas (see showSeen).
-      function endHiddenLayout() {
-        var held = hiddenLayout.held;
-        for (var i = 0; i < held.length; i++) {
-          var n = held[i];
-          if (n === pinned || n === dragged || n === followHeld) continue;
-          n.fx = null;
-          n.fy = null;
+      // Steps the copy of the physics laying out nodes revealed `whenSeen`, for at most
+      // SHADOW_LAYOUT_BUDGET ms (at least one step), and puts them in play once it has cooled.
+      function stepShadowLayout() {
+        if (!shadowLayout) return;
+        var sim = shadowLayout.sim;
+        var until = performance.now() + SHADOW_LAYOUT_BUDGET;
+        do {
+          sim.tick();
+        } while (sim.alpha() >= SIM_SETTLED_ALPHA && performance.now() < until);
+        if (sim.alpha() < SIM_SETTLED_ALPHA) finishShadowLayout();
+      }
+
+      // Puts the nodes the copy of the physics laid out in play where it put them, moved with the
+      // graph's drift since, unseen: each fades in the first time it is on the canvas (showSeen).
+      function finishShadowLayout() {
+        var done = shadowLayout;
+        shadowLayout = null;
+        var dx = 0;
+        var dy = 0;
+        for (var i = 0; i < done.shown.length; i++) {
+          dx += done.shown[i][0].x - done.shown[i][1];
+          dy += done.shown[i][0].y - done.shown[i][2];
         }
-        // The scroll lens eases back to following the middle of the graph.
-        if (hiddenLayout.scrollFocus && !panTarget) {
-          panTarget = { at: defaultScrollFocus, release: true };
+        if (done.shown.length > 0) {
+          dx /= done.shown.length;
+          dy /= done.shown.length;
         }
-        hiddenLayout = null;
-        dirty = true;
+        var request = done.job.request;
+        var wait = done.job.wait;
+        var added = 0;
+        for (var j = 0; j < done.fresh.length; j++) {
+          var id = done.fresh[j];
+          if (inPlay.has(id)) continue;
+          var sim = simById.get(id);
+          var c = done.copyById.get(id);
+          sim.x = c.x + dx;
+          sim.y = c.y + dy;
+          sim.vx = 0;
+          sim.vy = 0;
+          inPlay.add(id);
+          var rn = renderById.get(id);
+          rn.revealMs = Math.max(0, numberOr(request.fade, revealFade));
+          rn.revealPop = !!request.pop;
+          rn.highlight = 0;
+          // Not drawn at all until it is first on the canvas (see showSeen).
+          rn.reveal = 0;
+          unseen.add(rn);
+          wait.nodes.push(rn);
+          added++;
+        }
+        wait.pending = false;
+        if (added > 0) {
+          // The view stays where it is, and the new nodes come in round it, rather than it moving
+          // to the middle of the bigger graph.
+          if (lensMode === "scroll") {
+            if (!scrollFocus && !panTarget) scrollFocus = fitCentre();
+          } else if (!viewCentre) {
+            viewCentre = fitCentre();
+          }
+          rebuildPlay(SHADOW_INSERT_WARMTH);
+        }
+        if (shadowQueue.length > 0) startShadowLayout();
+        invalidate();
       }
 
       // Starts fading in each node revealed `whenSeen` that is on the canvas now (any of it), once
@@ -2112,7 +2250,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         for (var i = 0; i < revealWaits.length; i++) {
           var w = revealWaits[i];
           var done =
-            !(w.whenSeen && hiddenLayout) &&
+            !w.pending &&
             w.nodes.every(function (n) {
               return n.reveal >= 1 || unseen.has(n);
             });
@@ -2254,9 +2392,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
          * `options.fade` overrides the director's `revealFade` (ms); `options.pop` makes them pop in,
          * growing past their size and back, and flings them out to their places. `options.centre`
          * has them appear at the middle of the canvas instead of beside their parents.
-         * `options.whenSeen` lays them out unseen first, with everything else in play and the view
-         * held still, until the physics cools; then each fades in the first time any of it is on
-         * the canvas, by the view moving or by the physics bringing it in. Returns a promise that
+         * `options.whenSeen` lays them out unseen first, on a copy of the physics with everything
+         * in play held where it is, while the graph on screen goes on as it was; once that has
+         * cooled they come into play where it put them, and each fades in the first time any of it
+         * is on the canvas, by the view moving or by the physics bringing it in. Returns a promise that
          * resolves once they are in: faded in, or with `whenSeen`, laid out and faded in where they
          * were on the canvas (or when the graph is torn down).
          */
@@ -2581,18 +2720,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         }
         if (!still && simulation.alpha() >= simulation.alphaMin()) {
           simulation.tick();
-          // Laying out nodes out of sight, with everything shown held still, nothing on screen
-          // moves: step on as far as the frame allows.
-          if (hiddenLayout && !physicsHovered() && !dragged) {
-            var until = performance.now() + HIDDEN_LAYOUT_BUDGET;
-            while (simulation.alpha() >= SIM_SETTLED_ALPHA && performance.now() < until) {
-              simulation.tick();
-            }
-          }
           dirty = true;
           pullStale = true;
         }
-        if (hiddenLayout && simulation.alpha() < SIM_SETTLED_ALPHA) endHiddenLayout();
+        stepShadowLayout();
 
         if (imagesStale) {
           imagesStale = false;
@@ -2604,7 +2735,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // Nodes still fading in after being revealed are drawn (and hit) only as far as they are.
           projectNodes(renderNodes, fit, lens, lensEffect);
           // Nodes revealed out of sight come in the first time they are on the canvas.
-          if (unseen.size > 0 && !hiddenLayout) showSeen();
+          if (unseen.size > 0) showSeen();
           if (revealWaits.length > 0) settleRevealWaits();
           // Nodes and the lens move under a resting mouse too, so check what it is over now. The
           // scroll lens's mouse rests at the centre, with the graph dragged and flung beneath it.
@@ -2647,6 +2778,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           (onScreen && (dirty || highlightFading)) ||
           viewMoved ||
           pendingReveals.length > 0 ||
+          shadowLayout !== null ||
           hoverEvents.length > 0 ||
           imagesStale ||
           (!still && simulation.alpha() >= simulation.alphaMin());
