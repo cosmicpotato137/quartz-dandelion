@@ -470,6 +470,156 @@ export function boundsForce(strength = 0.25): BoundsForce {
   return force;
 }
 
+/** Holds nodes still: see `freezeForce`. */
+export interface FreezeForce extends Force {
+  /** Hold the nodes in `still` where they are; an empty set lets every node move. */
+  setStill(still: Set<GraphNode>): void;
+}
+
+/**
+ * Runs last, after every other force, and takes away all the velocity they gave the nodes held
+ * still, so those nodes stay exactly where they are while they still push and pull on the rest.
+ */
+export function freezeForce(): FreezeForce {
+  let still = new Set<GraphNode>();
+  const force = ((_alpha: number) => {
+    still.forEach((node) => {
+      node.vx = 0;
+      node.vy = 0;
+    });
+  }) as FreezeForce;
+  force.setStill = (next) => {
+    still = next;
+  };
+  return force;
+}
+
+/** Repulsion from nodes held still; see `stillCharge`. */
+export interface StillChargeForce extends Force {
+  /**
+   * Push each node in `targets` away from the nodes in `still`, which must not move until this is
+   * called again. No still nodes pushes nothing.
+   */
+  setNodes(targets: GraphNode[], still: GraphNode[]): void;
+}
+
+// A quadtree cell as d3 builds it, with the charge totals `stillCharge` keeps on it.
+interface ChargeQuad {
+  length?: number;
+  data: GraphNode;
+  next?: ChargeQuad;
+  [child: number]: ChargeQuad | undefined;
+  x: number;
+  y: number;
+  value: number;
+}
+
+/**
+ * The push d3's forceManyBody (Barnes-Hut, the default theta of 0.9, no greatest distance) would
+ * give `targets` from nodes held still, of the same `strength` and with the same `distanceMin`.
+ * Since those nodes don't move, their quadtree is built only when they change, so a graph much
+ * bigger than the part being simulated costs little more than that part each tick. With it, nodes
+ * near the edge of the simulated part are pushed as they were when the whole graph was simulated,
+ * so they don't drift out towards the still ones (or, with the pull to the centre, all drift in).
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function stillCharge(d3: any, strength: number, distanceMin: number): StillChargeForce {
+  const theta2 = 0.81;
+  const min2 = distanceMin * distanceMin;
+  let targets: GraphNode[] = [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let tree: any = null;
+  let random: () => number = Math.random;
+  // The node `apply` is pushing, and the alpha it is pushed with; set before each visit.
+  let node: GraphNode | null = null;
+  let alpha = 0;
+
+  const jiggle = () => (random() - 0.5) * 1e-6;
+
+  function accumulate(quad: ChargeQuad) {
+    let total = 0;
+    if (quad.length) {
+      let weight = 0;
+      let x = 0;
+      let y = 0;
+      for (let i = 0; i < 4; i++) {
+        const q = quad[i];
+        const c = q ? Math.abs(q.value) : 0;
+        if (q && c) {
+          total += q.value;
+          weight += c;
+          x += c * q.x;
+          y += c * q.y;
+        }
+      }
+      quad.x = x / weight;
+      quad.y = y / weight;
+    } else {
+      let q: ChargeQuad | undefined = quad;
+      quad.x = quad.data.x ?? 0;
+      quad.y = quad.data.y ?? 0;
+      do total += strength;
+      while ((q = q.next));
+    }
+    quad.value = total;
+  }
+
+  function apply(quad: ChargeQuad, x1: number, _y1: number, x2: number): boolean {
+    if (!quad.value || !node) return true;
+    let x = quad.x - (node.x ?? 0);
+    let y = quad.y - (node.y ?? 0);
+    const w = x2 - x1;
+    let l = x * x + y * y;
+    // Far enough away to count the whole cell as one charge at its centre.
+    if ((w * w) / theta2 < l) {
+      if (x === 0) ((x = jiggle()), (l += x * x));
+      if (y === 0) ((y = jiggle()), (l += y * y));
+      if (l < min2) l = Math.sqrt(min2 * l);
+      node.vx = (node.vx ?? 0) + (x * quad.value * alpha) / l;
+      node.vy = (node.vy ?? 0) + (y * quad.value * alpha) / l;
+      return true;
+    }
+    if (quad.length) return false;
+    if (x === 0) ((x = jiggle()), (l += x * x));
+    if (y === 0) ((y = jiggle()), (l += y * y));
+    if (l < min2) l = Math.sqrt(min2 * l);
+    let q: ChargeQuad | undefined = quad;
+    do {
+      const k = (strength * alpha) / l;
+      node.vx = (node.vx ?? 0) + x * k;
+      node.vy = (node.vy ?? 0) + y * k;
+    } while ((q = q.next));
+    return false;
+  }
+
+  const force = ((a: number) => {
+    if (!tree) return;
+    alpha = a;
+    for (const target of targets) {
+      node = target;
+      tree.visit(apply);
+    }
+    node = null;
+  }) as StillChargeForce;
+  force.initialize = (_nodes, rand) => {
+    if (rand) random = rand;
+  };
+  force.setNodes = (nextTargets, still) => {
+    targets = still.length > 0 ? nextTargets : [];
+    tree =
+      still.length > 0
+        ? d3
+            .quadtree(
+              still,
+              (d: GraphNode) => d.x ?? 0,
+              (d: GraphNode) => d.y ?? 0,
+            )
+            .visitAfter(accumulate)
+        : null;
+  };
+  return force;
+}
+
 /** A neighbour's place round the hovered node: the angle it sits at, and which ring (0 is inner). */
 export interface RingSlot {
   angle: number;
@@ -688,6 +838,12 @@ export function ringForce(strength = 0.1): RingForce {
  *
  * `simulation.focusRing(hub, slots, radii)` spreads the hovered node's neighbours evenly round it
  * (see `ringForce`), and `simulation.focusOffRing(tolerance)` says whether any is out of place.
+ *
+ * `simulation.freeze(ids)` holds the nodes in `ids` still, so only the rest is simulated: still
+ * nodes are left out of repulsion and collision between moving nodes and their links to one
+ * another go slack, while they still push on the moving nodes (`stillCharge`) and their links to
+ * moving nodes still pull those along. The hovered or dragged neighbourhood and pinned nodes are
+ * never held, whatever `ids` says. Null or an empty set lets every node move again.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createSimulation(d3: any, model: GraphModel, forces: SimulationForces) {
@@ -704,24 +860,59 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   const collide = partitionedForce(() =>
     d3.forceCollide((d: GraphNode) => Math.max(60, d.radius)).strength(0.5),
   );
+  const pushFromStill = stillCharge(d3, forces.chargeStrength, 30);
   const settle = settleForce();
   const ring = ringForce();
   const bounds = boundsForce();
+  const hold = freezeForce();
   let box: Box | null = null;
   // The IDs the forces are currently split around (empty: not split).
   let split = new Set<string>();
+  // The IDs the caller asked to hold still (see `freeze`).
+  let frozen = new Set<string>();
 
   // d3 runs forces in the order they were added, so settling goes after the forces it damps, and
-  // the ring and bounds after that, so they still apply once a group has been settled.
+  // the ring and bounds after that, so they still apply once a group has been settled. Holding
+  // nodes still goes last of all, so nothing moves them.
   const simulation = d3
     .forceSimulation(model.nodes)
     .force("charge", charge)
+    .force("stillCharge", pushFromStill)
     .force("centre", centre)
     .force("link", linkSpring)
     .force("collide", collide)
     .force("settle", settle)
     .force("ring", ring)
-    .force("bounds", bounds);
+    .force("bounds", bounds)
+    .force("hold", hold);
+
+  // Splits the pairwise forces and link springs around `split`, among the nodes not held still.
+  function regroup() {
+    const still = new Set<GraphNode>();
+    if (frozen.size > 0) {
+      for (const node of model.nodes) {
+        if (frozen.has(node.id) && !focus.has(node.id) && node.fx == null) still.add(node);
+      }
+    }
+    const moving = still.size > 0 ? model.nodes.filter((n) => !still.has(n)) : model.nodes;
+    const groups = focusGroups(moving, split);
+    charge.setGroups(groups);
+    collide.setGroups(groups);
+    // The still nodes push on the group that isn't the hovered neighbourhood (or on everything
+    // moving when there is no split), as they would if they were simulated with it.
+    const pushed = split.size > 0 ? moving.filter((n) => !split.has(n.id)) : moving;
+    pushFromStill.setNodes(pushed, [...still]);
+    hold.setStill(still);
+    strengths = groupedLinkStrengths(model.links, split, forces.linkStrength);
+    // A link between two still nodes has nothing to move.
+    if (still.size > 0) {
+      model.links.forEach((l, i) => {
+        if (still.has(l.source) && still.has(l.target)) strengths[i] = 0;
+      });
+    }
+    // d3 caches link strengths when they're set, so hand it the new ones.
+    linkSpring.strength((_link: GraphLink, i: number) => strengths[i]);
+  }
 
   /** Takes ownership of `focusIds`: the caller must not change the set afterwards. */
   simulation.isolate = (focusIds: Set<string>, apart = true) => {
@@ -733,15 +924,20 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     bounds.setBounds(focus, box);
     const next = apart ? focusIds : new Set<string>();
     // Rebuilding re-initialises every pairwise force, so skip it when the split is unchanged
-    // (e.g. a press or release that doesn't change what is hovered).
-    if (next.size === split.size && [...next].every((id) => split.has(id))) return;
+    // (e.g. a press or release that doesn't change what is hovered), unless nodes are held
+    // still: the neighbourhood is never held, so a new one changes which nodes move.
+    if (frozen.size === 0 && next.size === split.size && [...next].every((id) => split.has(id))) {
+      return;
+    }
     split = next;
-    const groups = focusGroups(model.nodes, split);
-    charge.setGroups(groups);
-    collide.setGroups(groups);
-    strengths = groupedLinkStrengths(model.links, split, forces.linkStrength);
-    // d3 caches link strengths when they're set, so hand it the new ones.
-    linkSpring.strength((_link: GraphLink, i: number) => strengths[i]);
+    regroup();
+  };
+  /** Takes ownership of `ids`: the caller must not change the set afterwards. */
+  simulation.freeze = (ids: Set<string> | null) => {
+    const next = ids ?? new Set<string>();
+    if (next.size === 0 && frozen.size === 0) return;
+    frozen = next;
+    regroup();
   };
   simulation.focusCentre = (point: [number, number] | null) => {
     centre.setFocus(focus, point);

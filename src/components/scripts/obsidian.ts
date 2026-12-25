@@ -103,6 +103,22 @@ export interface GraphDisplayOptions {
    */
   lensSpread: number;
   /**
+   * The least room the graph gives each node on screen, in pixels: the side of the square each
+   * node would have if the graph's area were shared out evenly. The physics spaces nodes alike in
+   * a graph of any size, so fitting a big graph into the canvas would pack them ever tighter;
+   * instead, a graph that would be drawn tighter than this is drawn bigger than the canvas, and
+   * the view shows part of it. Move it with the mouse at an edge (`lensEdgePan`, "focus") or by
+   * dragging ("scroll"). Only the nodes round the view are simulated; the rest hold still until
+   * the view comes near them. 0 always fits the whole graph in the canvas.
+   */
+  nodeSpacing: number;
+  /**
+   * Focus lens, on a graph bigger than the canvas (see `nodeSpacing`): how close to an edge, in
+   * pixels, the mouse has to come for the view to start moving that way, faster the nearer the
+   * edge. 0 never moves the view.
+   */
+  lensEdgePan: number;
+  /**
    * Pixels the pointer may stray from one of a hovered node's highlighted links and keep the
    * hover, so it can travel down the link to the neighbour at the other end. 0 keeps the hover
    * only while the pointer is on the node.
@@ -170,6 +186,8 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
   lensSmoothing: 0.7,
   lensTransition: 400,
   lensSpread: 20,
+  nodeSpacing: 40,
+  lensEdgePan: 60,
   hoverLinkSlack: 14,
   hoverShift: 1,
   hoverFade: 250,

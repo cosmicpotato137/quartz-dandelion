@@ -945,6 +945,41 @@ describe("lens", () => {
     expect(project(l, 100, 100)).toEqual({ x: 100, y: 100, scale: 2.5 });
   });
 
+  it("focus: carries a graph bigger than the canvas on past the margin, off the canvas", () => {
+    const l = lens("focus", 100, 100);
+    // Along the ray to the right the margin is 290 pixels from the centre, and the map leaves it
+    // at the slope it reaches there, 1/m: 100 more layout pixels go 40 pixels further out.
+    const rim = project(l, W - 10, 100);
+    const past = project(l, W - 10 + 100, 100);
+    expect(rim.x).toBeCloseTo(W - 10);
+    expect(past.x - rim.x).toBeCloseTo(100 / 2.5);
+    // It doesn't jump at the margin, and nodes keep shrinking out past it.
+    const inside = project(l, W - 10 - 1e-6, 100);
+    const outside = project(l, W - 10 + 1e-6, 100);
+    expect(outside.x).toBeCloseTo(inside.x, 5);
+    expect(outside.scale).toBeCloseTo(inside.scale, 5);
+    let previous = rim;
+    for (let x = W; x < W + 2000; x += 100) {
+      const p = project(l, x, 100);
+      expect(p.x).toBeGreaterThan(previous.x);
+      expect(p.scale).toBeLessThan(previous.scale);
+      previous = p;
+    }
+    // Far points round-trip, for the lens, a pull, and the crossfade between them.
+    const pull = { ...l, magnification: 0.6 };
+    const mixed = { ...pull, mix: { magnification: 5, amount: 0.4 } };
+    for (const each of [l, pull, mixed]) {
+      for (let i = 0; i < 100; i++) {
+        const ux = -1500 + ((i * 373) % 3400);
+        const uy = -1200 + ((i * 531) % 2700);
+        const p = project(each, ux, uy);
+        const [bx, by] = unproject(each, p.x, p.y);
+        expect(bx).toBeCloseTo(ux, 3);
+        expect(by).toBeCloseTo(uy, 3);
+      }
+    }
+  });
+
   it("scroll: is the focus lens at the centre, carried on past the margin", () => {
     const scroll = lens("scroll");
     const focus = lens("focus");
@@ -1252,6 +1287,100 @@ describe("hover isolation", () => {
     simulation.focusCentre([100, 0]);
     forces.get("centre")!(1);
     expect(fresh.map((n) => n.vx)).toEqual([50, 50, 50, 0, 0]);
+  });
+
+  it("holds nodes outside the simulated window still, but never the hovered neighbourhood", () => {
+    const forces = new Map<string, (alpha: number) => void>();
+    const chargeGroups: string[][] = [];
+    const collideGroups: string[][] = [];
+    const quadtrees: string[][] = [];
+    let linkStrength: (l: GraphLink, i: number) => number = () => Number.NaN;
+    const chainable = (groups?: string[][]) => {
+      const f = Object.assign(() => {}, {
+        distance: () => f,
+        distanceMin: () => f,
+        strength: (s: unknown) => {
+          if (typeof s === "function") linkStrength = s as typeof linkStrength;
+          return f;
+        },
+        initialize: (group: GraphNode[]) => groups?.push(group.map((n) => n.id)),
+      });
+      return f;
+    };
+    const fresh = nodes.map((n) => ({ ...n, x: 0, y: 0, vx: 0, vy: 0 }));
+    const byId = new Map(fresh.map((n) => [n.id, n]));
+    const freshLinks = links.map((l) => link(byId.get(l.source.id)!, byId.get(l.target.id)!));
+    const sim: Record<string, unknown> = {
+      force(name: string, f: { (alpha: number): void; initialize?: (n: GraphNode[]) => void }) {
+        forces.set(name, f);
+        f.initialize?.(fresh);
+        return sim;
+      },
+    };
+    const d3 = {
+      forceLink: () => chainable(),
+      forceCollide: () => chainable(collideGroups),
+      forceManyBody: () => chainable(chargeGroups),
+      forceSimulation: () => sim,
+      // Records which nodes the still nodes' quadtree is built over; it pushes nothing.
+      quadtree: (data: GraphNode[]) => {
+        quadtrees.push(data.map((n) => n.id));
+        const tree = { visitAfter: () => tree, visit: () => tree };
+        return tree;
+      },
+    };
+    const simulation = createSimulation(
+      d3,
+      { nodes: fresh, links: freshLinks, linkKeys: new Set() },
+      { centreStrength: 0.5, chargeStrength: -1, linkStrength: 1, linkDistance: 10 },
+    );
+    const strengths = () => freshLinks.map((l, i) => linkStrength(l, i));
+    const reset = () => {
+      chargeGroups.length = 0;
+      collideGroups.length = 0;
+      quadtrees.length = 0;
+    };
+
+    // r1 and r2 out of the window: only the rest repel and collide, the still pair push on them,
+    // and the r1-r2 link has nothing to move.
+    reset();
+    simulation.freeze(new Set(["r1", "r2"]));
+    expect(chargeGroups).toEqual([["h", "n1", "n2"]]);
+    expect(collideGroups).toEqual([["h", "n1", "n2"]]);
+    expect(quadtrees).toEqual([["r1", "r2"]]);
+    expect(strengths()).toEqual([1 / 2, 1, 1 / 2, 0]);
+    // Every force still runs on them, but they don't move.
+    for (const n of fresh) {
+      n.vx = 3;
+      n.vy = 4;
+    }
+    forces.get("hold")!(1);
+    expect(fresh.map((n) => [n.vx, n.vy])).toEqual([
+      [3, 4],
+      [3, 4],
+      [3, 4],
+      [0, 0],
+      [0, 0],
+    ]);
+
+    // Hovering h, with n1 also asked to hold still: n1 is in the hovered neighbourhood, so it
+    // moves, and the still nodes push only on the rest, of which none is left moving.
+    simulation.isolate(new Set(focus));
+    reset();
+    simulation.freeze(new Set(["n1", "r1", "r2"]));
+    expect(chargeGroups).toEqual([["h", "n1", "n2"]]);
+    expect(quadtrees).toEqual([["r1", "r2"]]);
+    expect(strengths()).toEqual([1, 1, 0, 0]);
+    forces.get("hold")!(1);
+    expect(fresh.find((n) => n.id === "n1")!.vx).toBe(3);
+
+    // Letting go holds nothing still and joins everything again.
+    simulation.isolate(new Set());
+    reset();
+    simulation.freeze(null);
+    expect(chargeGroups).toEqual([["h", "n1", "n2", "r1", "r2"]]);
+    expect(quadtrees).toEqual([]);
+    expect(strengths()).toEqual([1 / 2, 1, 1 / 2, 1]);
   });
 
   it("pulls the hovered group towards the mouse and the rest towards the origin", () => {
@@ -1576,6 +1705,16 @@ describe("labels", () => {
     expect(d[0]).toBe(4);
     expect(d[1]! + d[3]!).toBeLessThanOrEqual(296);
     expect(d[1]!).toBeLessThan(295);
+  });
+
+  it("go with a node that is off the canvas, rather than sliding in", () => {
+    const bounds = { width: 400, height: 300, padding: 4 };
+    // Wholly past the right edge and the top; one just touching the edge keeps its label.
+    const gone = [renderNode("right", 420, 150, red), renderNode("top", 200, -15, red)];
+    const touching = renderNode("edge", 405, 150, red);
+    const scene = buildScene({ ...setup(), nodes: [...gone, touching], links: [], bounds });
+    expect(scene.labels.count).toBe(1);
+    expect(scene.labels.view()[0]).toBeLessThan(400);
   });
 });
 

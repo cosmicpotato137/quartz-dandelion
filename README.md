@@ -147,6 +147,10 @@ interface D3Config {
     lensTransition: number;
     /** Scroll lens: least gap in pixels between the hovered node's neighbours, spread round it (0 = off) */
     lensSpread: number;
+    /** Least room in pixels the graph gives each node; a graph that would be tighter is drawn bigger than the canvas (0 = always fit) */
+    nodeSpacing: number;
+    /** Focus lens, graph bigger than the canvas: pixels from an edge at which the mouse moves the view that way (0 = off) */
+    lensEdgePan: number;
     /** Pixels the pointer may stray from a hovered node's links and keep the hover (0 = node only) */
     hoverLinkSlack: number;
     /** How far highlighted nodes move against the mouse while hovering (0 to 4; 0 = not at all) */
@@ -271,7 +275,9 @@ off every highlighted link ends the hover, which releases the pin and joins the 
 - **`focus`** (default with a mouse) - as the mouse comes within `lensReach` pixels of the graph, the nodes drift
   towards it and those nearest the mouse grow, more the closer it gets. Once it's inside, the lens follows the pointer:
   the nodes under it grow and spread apart while the rest compress towards the edges. Crossing the edge crossfades
-  between the two over `lensTransition` milliseconds. Nodes can still be dragged with a mouse.
+  between the two over `lensTransition` milliseconds. Nodes can still be dragged with a mouse. On a graph bigger than
+  the canvas (see below), resting the mouse within `lensEdgePan` pixels of an edge moves the view that way, faster the
+  nearer the edge, until the graph's own edge comes into view; it moves while a node is hovered or dragged too.
 - **`scroll`** (default on touch screens) - the `focus` lens with the mouse resting in the middle of the canvas for
   good: the same fitted graph and the same magnification, centred on the middle of the graph. Touch and drag scrolls
   the graph underneath the lens, with momentum, so nodes slide into the lens and grow, then out of it again; the graph
@@ -300,6 +306,22 @@ off every highlighted link ends the hover, which releases the pin and joins the 
 `lens: "auto"` picks `scroll` when the main pointer is coarse (a touch screen) and `focus` otherwise. The global graph
 opens as a square, so the lens has as much room in every direction.
 
+### Big graphs
+
+The physics keeps nodes about the same distance apart however many there are, so a graph with more nodes simply
+takes up more room. Squeezing all of it into the canvas would pack the nodes tighter and tighter, so the graph is only
+scaled down until each node has `nodeSpacing` pixels of room (40 by default): the side of the square each node would
+get if the graph's area were shared out evenly. A graph that would be drawn tighter than that is drawn bigger than the
+canvas instead, and the view shows part of it, starting at its middle. With the `focus` lens, rest the mouse near an
+edge to move the view (`lensEdgePan`); the lens carries nodes past the inset on off the canvas rather than piling them
+up on the rim. With the `scroll` lens, drag as usual.
+
+Only the part of the graph round the view is simulated: a box one and a half times the size of the canvas, centred
+on it. Nodes further out hold still, so a graph many times the size of the canvas costs little more than the part in
+view. Moving nodes still feel the push of the still ones, so the edge of the simulated part neither drifts out nor
+collapses in. The hovered (or selected) node's neighbours always move, so a neighbour out of sight slides in towards
+it. The first layout is worked out with every node, before anything is held still.
+
 ### Tuning the lens
 
 All of these go under `display`, separately for `localGraph` and `globalGraph`.
@@ -317,6 +339,8 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensLabelRadius`    | `160`    | No text is drawn more than this many pixels from the lens centre, ever: labels fade out as their node nears the edge of that circle, and any text crossing it is cut off. This holds while hovering and with the mouse away from the graph too (the circle stays where the lens last was). 0 shows every label.                                                                                                                                                                                                                                 |
 | `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a selecting tap on the `scroll` lens (`tapAction: "select"`) brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                        |
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                                    |
+| `nodeSpacing`        | `40`     | The least room the graph gives each node, in pixels: the side of the square each node would get if the graph's area were shared out evenly. A graph that would be drawn tighter is drawn bigger than the canvas, and the view shows part of it (see Big graphs). Raise it to spread big graphs out more, lower it to fit more of them in; 0 always fits the whole graph in the canvas, as before. A graph drawn through the scripting API is always fitted whole.                                                                               |
+| `lensEdgePan`        | `60`     | `focus` only, on a graph bigger than the canvas. How close to an edge, in pixels, the mouse has to come for the view to move that way. It moves faster the nearer the edge, up to 0.8 of the canvas's shorter side a second, and stops once the graph's edge is in view. 0 never moves the view.                                                                                                                                                                                                                                                |
 | `lensSpread`         | `20`     | `scroll` only. The least gap, in pixels on screen, between the neighbours of the highlighted node, spread out round it in the order they already sit. They go on rings the same gap apart, the first as close as that allows but clear of the node, as many as fit no further out than where the lens still draws nodes in full (see `lensHideScale`). Any left over go on rings further out, out of sight until scrolled to, the same gap apart wherever they are brought into the centre of the lens. 0 leaves the neighbours to the physics. |
 
 ### Tuning hover
@@ -494,7 +518,8 @@ The Graph component fetches connection data from `/static/contentIndex.json` (ge
 Each frame then runs in two stages:
 
 1. **Compute** - the graph model is built once from the content index (`layout.ts`). Each frame, a D3 force
-   simulation steps the node positions, the layout is fitted to the canvas and placed through the lens (`lens.ts`),
+   simulation steps the node positions (only round the view, for a graph bigger than the canvas), the layout is
+   fitted to the canvas (or drawn bigger than it, see Big graphs) and placed through the lens (`lens.ts`),
    and `scene.ts` turns the placed nodes and hover state into flat instance buffers in screen pixels, one per render
    pass. This stage is plain data with no WebGL, and is unit tested.
 2. **Render** - `renderer.ts` uploads those buffers and draws everything into one WebGL2 canvas, back to front: for
@@ -537,6 +562,7 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
   initial: ["intro/hi"], // node IDs (simplified slugs) shown at first; leave out to show every node
   revealFade: 600, // ms a revealed node takes to fade in
   stableFit: true, // keep the canvas-sized box round the origin in view, so a small graph isn't zoomed in on
+  // A directed graph is always fitted whole to the canvas: `nodeSpacing` doesn't apply.
   canOpen: (id) => id !== "intro/hi", // whether clicking a node opens it
   onHover: (id) => {}, // the hovered node changed (null: none); called at the start of a frame
   attach: (graph) => {

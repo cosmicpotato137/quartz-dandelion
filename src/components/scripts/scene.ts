@@ -872,6 +872,16 @@ function pushLabel(
   let x = n.screen.x - w / 2;
   let y = n.screen.y + r + 5 * scale;
   if (bounds) {
+    // A node wholly off the canvas (a graph bigger than it) takes its label with it.
+    if (
+      !unclipped &&
+      (n.screen.x + r < 0 ||
+        n.screen.y + r < 0 ||
+        n.screen.x - r > bounds.width ||
+        n.screen.y - r > bounds.height)
+    ) {
+      return;
+    }
     // Slide labels back inside the canvas, and put them above a node near the bottom edge.
     const pad = bounds.padding;
     x = clamp(x, pad, Math.max(pad, bounds.width - pad - w));

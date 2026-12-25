@@ -135,6 +135,8 @@
           "lensSmoothing": 0.7,
           "lensTransition": 400,
           "lensSpread": 20,
+          "nodeSpacing": 40,
+          "lensEdgePan": 60,
           "hoverLinkSlack": 14,
           "hoverShift": 1,
           "hoverFade": 250
@@ -187,6 +189,8 @@
           "lensSmoothing": 0.7,
           "lensTransition": 400,
           "lensSpread": 20,
+          "nodeSpacing": 40,
+          "lensEdgePan": 60,
           "hoverLinkSlack": 14,
           "hoverShift": 1,
           "hoverFade": 250

@@ -12,6 +12,8 @@
 //   under the pointer is magnified m times. With m below 1 the same map runs in reverse: space is
 //   drawn in towards the centre, which pulls the graph towards a mouse approaching from outside.
 //   Nodes grow by the inverse of the centre contraction, easing back to normal size at the far rim.
+//   A graph bigger than the canvas runs on past the margin: there the map goes on in a straight
+//   line at the slope it has at the margin, so what lies beyond is carried off the canvas.
 // - "scroll" (touch): the same fisheye, held at the canvas centre as if the mouse never left it.
 //   The layout is fitted as for "focus" but dragged underneath the lens, so parts of it pass the
 //   margin: there the map carries on past x = 1, rising towards m / (m - 1), and the nodes, already
@@ -96,9 +98,20 @@ function mixOf(lens: Lens): { m: number; a: number } | null {
   return mixScratch;
 }
 
-/** Focus map at magnification m, for x = distance / boundary distance in 0..1. */
+/**
+ * Focus map at magnification m, for x = distance / boundary distance. In 0..1 it is the fisheye;
+ * past the margin (a graph bigger than the canvas) it carries on in a straight line at the slope
+ * it reaches there, 1/m, so the rest of the graph runs on off the canvas.
+ */
 function focusF(m: number, x: number): number {
+  if (x > 1) return 1 + (x - 1) / m;
   return (m * x) / ((m - 1) * x + 1);
+}
+
+/** The inverse of `focusF`: the x that the focus map at magnification m takes to f. */
+function focusInverse(m: number, f: number): number {
+  if (f > 1) return 1 + (f - 1) * m;
+  return f / (m - (m - 1) * f);
 }
 
 /** How much the focus map at magnification m scales a node at x, where it maps x to f. */
@@ -106,6 +119,23 @@ function focusScale(m: number, x: number, f: number): number {
   // Contracting space gathers nodes around the pointer. Grow from 1/m at the centre to 1 at the
   // far rim, so the outside-pointer effect never shrinks nodes.
   if (m < 1) return Math.pow(m, x - 1);
+  // Past the margin the map stretches by 1/m along the ray and f/x across it.
+  if (x > 1) return Math.sqrt(f / x / m);
+  const denom = (m - 1) * x + 1;
+  return Math.sqrt((m / (denom * denom)) * (f / x));
+}
+
+/**
+ * Scroll map at magnification m (at least 1): the fisheye of `focusF` for x in 0..1, and past the
+ * margin the same curve carried on, rising towards m / (m - 1), so nodes scrolled out of the lens
+ * shrink out of sight.
+ */
+function scrollF(m: number, x: number): number {
+  return (m * x) / ((m - 1) * x + 1);
+}
+
+/** How much the scroll map at magnification m scales a node at x, where it maps x to f. */
+function scrollScale(m: number, x: number, f: number): number {
   const denom = (m - 1) * x + 1;
   return Math.sqrt((m / (denom * denom)) * (f / x));
 }
@@ -132,10 +162,9 @@ export function project(
   const nx = dx / r;
   const ny = dy / r;
   const b = boundaryDistance(lens, nx, ny);
-  let x = r / b;
+  const x = r / b;
   let f: number;
   if (lens.mode === "focus") {
-    x = Math.min(x, 1);
     f = focusF(m, x);
     out.scale = focusScale(m, x, f);
     if (mix) {
@@ -144,8 +173,8 @@ export function project(
       out.scale = lerp(out.scale, focusScale(mix.m, x, fm), mix.a);
     }
   } else {
-    f = focusF(m, x);
-    out.scale = focusScale(m, x, f);
+    f = scrollF(m, x);
+    out.scale = scrollScale(m, x, f);
   }
   out.x = lens.cx + nx * f * b;
   out.y = lens.cy + ny * f * b;
@@ -165,11 +194,13 @@ export function unproject(lens: Lens, sx: number, sy: number): [number, number] 
   let x: number;
   const mix = mixOf(lens);
   if (mix) {
-    // Both maps rise from 0 to 1 along the ray, so their blend does too: bisect for x.
-    const f = Math.min(r / b, 1);
+    // Both maps rise along the ray, through 1 at the margin, so their blend does too: bisect for
+    // x. Past the margin each rises at least as fast as the one with the greater magnification,
+    // so the x that one maps to f bounds the search.
+    const f = r / b;
     let lo = 0;
-    let hi = 1;
-    for (let i = 0; i < 40; i++) {
+    let hi = f > 1 ? focusInverse(Math.max(m, mix.m), f) : 1;
+    for (let i = 0; i < 50; i++) {
       const mid = (lo + hi) / 2;
       const blended = lerp(focusF(m, mid), focusF(mix.m, mid), mix.a);
       if (blended < f) lo = mid;
@@ -177,8 +208,7 @@ export function unproject(lens: Lens, sx: number, sy: number): [number, number] 
     }
     x = (lo + hi) / 2;
   } else if (lens.mode === "focus") {
-    const f = Math.min(r / b, 1);
-    x = f / (m - (m - 1) * f);
+    x = focusInverse(m, r / b);
   } else {
     // Past the margin the map approaches m / (m - 1) and never reaches it.
     const limit = m > 1 ? (m / (m - 1)) * (1 - 1e-9) : Infinity;

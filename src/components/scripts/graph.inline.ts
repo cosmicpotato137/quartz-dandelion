@@ -84,6 +84,18 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
   // One frame at 60 fps, in milliseconds: how far time moves on in the first frame after the
   // frame loop has slept.
   var FRAME_MS = 1000 / 60;
+  // A graph bigger than the canvas (see `nodeSpacing`) is simulated only round the view: in a box
+  // this many times the canvas, centred on it. Nodes further out are held still.
+  var SIM_WINDOW = 1.5;
+  // That box is only moved once the view has moved this fraction of the canvas, or zoomed by this
+  // fraction, since moving it rebuilds the pairwise forces.
+  var SIM_WINDOW_SLACK = 0.1;
+  // Nothing is held still until the first layout has cooled to this alpha, so the graph unfolds
+  // from d3's starting spiral as a whole.
+  var SIM_SETTLED_ALPHA = 0.05;
+  // Focus lens edge pan: how fast the view moves with the mouse on the canvas edge, in lengths of
+  // the canvas's shorter side per second.
+  var EDGE_PAN_SPEED = 0.8;
 
   function numberOr(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
@@ -513,6 +525,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // Scroll lens: the least on-screen gap between the neighbours spread round the node in the
       // lens; 0 leaves them to the physics.
       var lensSpread = displayNumber("lensSpread", 0, 200);
+      // The least room the fit leaves each node, in pixels (see leastScale): a graph that would be
+      // drawn tighter overflows the canvas instead. A director's graph is always fitted whole, as
+      // it was made to be shown. 0 always fits.
+      var nodeSpacing = directed ? 0 : displayNumber("nodeSpacing", 0, 1000);
+      // Focus lens: pixels from the canvas edge at which the mouse starts moving the view over a
+      // graph bigger than the canvas; 0 never moves it.
+      var lensEdgePan = displayNumber("lensEdgePan", 0, 1000);
       // Hovering: the hover is kept while the mouse stays this close to a highlighted link, so it
       // can travel down the link to a neighbour, and the highlighted nodes move against the mouse
       // by `hoverShift` of the distance it moves across the graph.
@@ -694,6 +713,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         });
         nextRestLengths = restLengths.slice();
         restAtBase = true;
+        // A new simulation holds nothing still: work the simulated window out afresh.
+        simWindow = null;
+        simWindowStale = true;
       }
       setPlay();
       startSimulation();
@@ -741,6 +763,11 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // (`release`) instead of staying on an old intro-era world point. Null when not heading
       // anywhere.
       var panTarget = null;
+      // Focus lens: the world point the view is centred on once the graph is bigger than the
+      // canvas and the mouse has moved the view (edgePan). Null centres the view on the graph.
+      var viewCentre = null;
+      // Whether the last fit worked out was bigger than the canvas (see targetFit).
+      var overflowing = false;
 
       function graphBounds() {
         var b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
@@ -759,12 +786,57 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         return isFinite(b.minX) ? [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2] : [0, 0];
       }
 
+      /** Pixels kept clear inside the inset box for nodes drawn at layout scale `k`. */
+      function fitPad(k) {
+        return Math.min(maxRadius * layoutNodeScale(k), Math.min(width, height) / 8);
+      }
+
       /** Layout scale that fits bounds `b` inside the inset box, less `pad` pixels on each side. */
       function fitInside(b, pad) {
         var inner = 2 * (lensInset + Math.min(pad, Math.min(width, height) / 8));
         var fitX = Math.max(width - inner, 1) / Math.max(b.maxX - b.minX, 1);
         var fitY = Math.max(height - inner, 1) / Math.max(b.maxY - b.minY, 1);
         return clamp(Math.min(fitX, fitY, 1) * scale, MIN_ZOOM, MAX_ZOOM);
+      }
+
+      /**
+       * The least layout scale that leaves each node `nodeSpacing` pixels of room on average: the
+       * side of the square each would get if the graph's bounds `b` were shared out evenly. The
+       * physics keeps nodes about as far apart in a graph of any size, so a big graph scaled to
+       * fit the canvas packs them ever tighter; drawn at this scale, it overflows the canvas
+       * instead. 0 when there's no least scale.
+       */
+      function leastScale(b) {
+        if (!(nodeSpacing > 0) || nodes.length < 2) return 0;
+        var area = Math.max(b.maxX - b.minX, 1) * Math.max(b.maxY - b.minY, 1);
+        var k = Math.min(nodeSpacing / Math.sqrt(area / nodes.length), 1) * scale;
+        return clamp(k, MIN_ZOOM, MAX_ZOOM);
+      }
+
+      /**
+       * Focus lens: one coordinate of the world point to centre the view on at layout scale `k`,
+       * asked for at `c`, with the graph running from `lo` to `hi` on that axis and the canvas
+       * `size` pixels across. A graph that fits on that axis is centred; otherwise the view goes
+       * no further than shows its edge just inside the inset box.
+       */
+      function clampView(c, lo, hi, size, k) {
+        var half = Math.max(size / 2 - lensInset - fitPad(k), 1) / k;
+        if (hi - lo <= 2 * half) return (lo + hi) / 2;
+        return clamp(c, lo + half, hi - half);
+      }
+
+      /** Focus lens: the world point to centre the view on at layout scale `k`, for bounds `b`. */
+      function viewCentreFor(b, k) {
+        if (!viewCentre) return [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2];
+        return [
+          clampView(viewCentre[0], b.minX, b.maxX, width, k),
+          clampView(viewCentre[1], b.minY, b.maxY, height, k),
+        ];
+      }
+
+      /** The world point at the middle of the canvas, through the fit (before the lens). */
+      function fitCentre() {
+        return [(width / 2 - fit.x) / fit.k, (height / 2 - fit.y) / fit.k];
       }
 
       // A director's `stableFit` keeps the canvas-sized box round the world origin in the fit, so a
@@ -782,22 +854,62 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         };
       }
 
-      // The fit for the nodes where they are now.
+      // The fit for the nodes where they are now. Sets `overflowing`.
       function targetFit() {
         var b = graphBounds();
         if (stableFit) b = withHomeBox(b);
-        if (!isFinite(b.minX)) return { k: 1, x: width / 2, y: height / 2 };
+        if (!isFinite(b.minX)) {
+          overflowing = false;
+          return { k: 1, x: width / 2, y: height / 2 };
+        }
         // The whole graph fits inside the inset box; the lens only rearranges it. Fit the node
         // centres first, then again leaving room for the nodes drawn at that size. The scroll lens
         // fits the same way, then puts its focus at the centre: until it's dragged, exactly what
         // the focus lens shows with the mouse in the middle.
         var k = fitInside(b, 0);
         k = fitInside(b, maxRadius * layoutNodeScale(k));
-        var f =
-          lensMode === "scroll" && scrollFocus
-            ? scrollFocus
-            : [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2];
+        // Unless that would pack the nodes too tight: then the graph is drawn bigger than the
+        // canvas, and the view shows part of it (moved by the mouse at an edge, or by dragging).
+        var least = leastScale(b);
+        overflowing = least > k;
+        if (overflowing) k = least;
+        var f = lensMode === "scroll" && scrollFocus ? scrollFocus : viewCentreFor(b, k);
         return { k: k, x: width / 2 - k * f[0], y: height / 2 - k * f[1] };
+      }
+
+      /**
+       * How hard the mouse at `p` pixels along an axis `size` pixels long pushes the view along it:
+       * nothing outside `zone` pixels from either end, rising smoothly to 1 (or -1 at the start)
+       * at the end itself.
+       */
+      function edgeAxis(p, size, zone) {
+        if (p < zone) return -smoothstep(0, 1, (zone - p) / zone);
+        if (p > size - zone) return smoothstep(0, 1, (p - (size - zone)) / zone);
+        return 0;
+      }
+
+      /**
+       * Focus lens: moves the view over a graph bigger than the canvas towards a mouse resting
+       * within `lensEdgePan` pixels of an edge, faster the nearer the edge, for `dt` milliseconds,
+       * as far as the graph goes. True if the view centre moved.
+       */
+      function edgePan(dt) {
+        if (!(lensEdgePan > 0) || !overflowing || !mousePoint || !mouseOver || lensOutside) {
+          return false;
+        }
+        var zone = Math.min(lensEdgePan, Math.min(width, height) / 3);
+        var ux = edgeAxis(mousePoint[0], width, zone);
+        var uy = edgeAxis(mousePoint[1], height, zone);
+        if (ux === 0 && uy === 0) return false;
+        var step = (EDGE_PAN_SPEED * Math.min(width, height) * dt) / 1000 / Math.max(fit.k, 1e-9);
+        var from = viewCentre || fitCentre();
+        var b = graphBounds();
+        var next = [
+          clampView(from[0] + ux * step, b.minX, b.maxX, width, fit.k),
+          clampView(from[1] + uy * step, b.minY, b.maxY, height, fit.k),
+        ];
+        viewCentre = next;
+        return Math.abs(next[0] - from[0]) + Math.abs(next[1] - from[1]) > 1e-9;
       }
 
       /** Eases the fit and the lens towards their targets; true if anything moved. */
@@ -845,14 +957,29 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           var ks = spread ? fit.k : lerp(fit.k, targetFit().k, ease);
           var f = scrollFocus || defaultScrollFocus();
           moved = setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1]);
-        } else if (dragged || (physicsHovered() && !lensOutside)) {
-          // Hold the fit while dragging or hovering, so focus forces don't zoom the node back out.
-          // Not while a director has the lens act as if the mouse were outside the canvas, where
-          // nothing would be hovered to hold it: the whole graph stays fitted.
         } else {
-          var target = targetFit();
-          var k = lerp(fit.k, target.k, ease);
-          moved = setFit(k, lerp(fit.x, target.x, ease), lerp(fit.y, target.y, ease));
+          // The mouse resting near an edge moves the view over a graph bigger than the canvas,
+          // even while hovering or dragging (a dragged node goes along, as it is held under the
+          // pointer). The view follows it exactly, so it never lags behind the mouse.
+          var panned = edgePan(dt);
+          if (dragged || (physicsHovered() && !lensOutside)) {
+            // Hold the fit's scale while dragging or hovering, so focus forces don't zoom the node
+            // back out. Not while a director has the lens act as if the mouse were outside the
+            // canvas, where nothing would be hovered to hold it: the whole graph stays fitted.
+            if (panned) {
+              var held = viewCentreFor(graphBounds(), fit.k);
+              moved = setFit(fit.k, width / 2 - fit.k * held[0], height / 2 - fit.k * held[1]);
+            }
+          } else {
+            var target = targetFit();
+            var k = lerp(fit.k, target.k, ease);
+            if (viewCentre) {
+              var vc = viewCentreFor(graphBounds(), k);
+              moved = setFit(k, width / 2 - k * vc[0], height / 2 - k * vc[1]);
+            } else {
+              moved = setFit(k, lerp(fit.x, target.x, ease), lerp(fit.y, target.y, ease));
+            }
+          }
         }
 
         if (lensMode === "focus") {
@@ -1080,6 +1207,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         simulation.focusCentre(hovered || dragged ? focusPoint : null);
         simulation.alphaTarget(dragged ? 0.3 : hovered ? 0.18 : 0);
         settleStart = performance.now();
+        // The neighbourhood that has to keep moving may have changed.
+        simWindowStale = true;
       }
 
       function updateHoverInfo(newHoveredId) {
@@ -2081,6 +2210,57 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         },
       };
 
+      // --- The simulated window: a graph bigger than the canvas is only simulated round the view. ---
+
+      // Where the simulated box was last put: the world point at its centre and the layout scale
+      // it was worked out at. Null while nothing is held still.
+      var simWindow = null;
+      // Set when what has to keep moving may have changed (a hover, a drag, nodes coming into
+      // play), so the box is worked out again on the next frame.
+      var simWindowStale = false;
+      // Whether the first layout has cooled enough for nodes to be held still.
+      var layoutSettled = false;
+
+      // Holds still every node in play outside a box SIM_WINDOW times the canvas round the view,
+      // while the graph is bigger than the canvas, except the hovered or dragged neighbourhood and
+      // a followed node: a neighbour out of sight comes in to its hovered node as usual. The box
+      // only moves once the view has moved or zoomed by SIM_WINDOW_SLACK, as moving it rebuilds
+      // the pairwise forces; nodes that wander out of it meanwhile go on moving until then.
+      function updateSimWindow() {
+        if (!layoutSettled) {
+          if (simulation.alpha() >= SIM_SETTLED_ALPHA) return;
+          layoutSettled = true;
+        }
+        if (!overflowing || !(fit.k > 0)) {
+          if (simWindow) {
+            simWindow = null;
+            simulation.freeze(null);
+          }
+          return;
+        }
+        var c = fitCentre();
+        if (
+          simWindow &&
+          !simWindowStale &&
+          Math.abs(c[0] - simWindow.x) * fit.k < SIM_WINDOW_SLACK * width &&
+          Math.abs(c[1] - simWindow.y) * fit.k < SIM_WINDOW_SLACK * height &&
+          Math.abs(fit.k / simWindow.k - 1) < SIM_WINDOW_SLACK
+        ) {
+          return;
+        }
+        simWindowStale = false;
+        var hx = (SIM_WINDOW * width) / 2 / fit.k;
+        var hy = (SIM_WINDOW * height) / 2 / fit.k;
+        var still = new Set();
+        for (var i = 0; i < nodes.length; i++) {
+          var n = nodes[i];
+          if (n === dragged || n.id === followId || activeIds.has(n.id)) continue;
+          if (Math.abs(n.x - c[0]) > hx || Math.abs(n.y - c[1]) > hy) still.add(n.id);
+        }
+        simWindow = { x: c[0], y: c[1], k: fit.k };
+        simulation.freeze(still);
+      }
+
       // One loop: step the physics, place everything through the fit and lens, build the frame's
       // instance buffers and draw them, then update link rest lengths for the next step. Once
       // nothing moves, fades or waits to be drawn, it sleeps, asking for no frames, until something
@@ -2153,6 +2333,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         applyReveals();
         if (stepReveal(dt)) dirty = true;
         followMouse(dt);
+        updateSimWindow();
         // While hovering or dragging, the rest of the graph and then the hovered group ease to a
         // stop; each drag move restarts the clock. Once both have, the physics isn't stepped at
         // all; the hovered group still moves against the mouse (shiftFocus).
