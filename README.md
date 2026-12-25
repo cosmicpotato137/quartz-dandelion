@@ -9,7 +9,7 @@ The Graph View component for Quartz - visualize your digital garden as an intera
 - ⚡ **Smooth Animations** - D3 force simulation, drawn by a single WebGL2 canvas
 - 🏷️ **Tag Support** - Visualize tags as nodes in the graph
 - 🔗 **External Links** - Show each external link as its own node, labelled with its link text
-- 🔍 **Lens** - The whole graph always fits the canvas; nodes grow under the mouse, or under a lens held at the centre on touch screens
+- 🔍 **Lens** - The graph fits the canvas (a big one overflows it, and the view follows the mouse to an edge); nodes grow under the mouse, or under a lens held at the centre on touch screens
 - 💾 **Visited Tracking** - Highlights pages you've already visited
 - ⌨️ **Keyboard Shortcuts** - Press `Ctrl/Cmd + G` to toggle the global graph
 
@@ -247,7 +247,7 @@ the membrane can become spongy; lower `organicBlend` to tighten it.
 
 ## Lens
 
-There is no zooming or panning. The whole graph is always fitted inside the canvas, and a radial lens decides how big
+There is no zooming. The graph is fitted inside the canvas (a big one overflows it), and a radial lens decides how big
 each node is drawn, in the spirit of M. C. Escher's _Circle Limit_ prints: nodes are largest at the lens centre and
 shrink towards the rim, which they never cross. Nodes squeezed small enough near the rim fade away, and nodes near the
 lens centre shorten the rest length of their links, more the closer the lens comes. Repulsion, centering and collision
@@ -343,7 +343,7 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensLabelRadius`    | `160`    | No text is drawn more than this many pixels from the lens centre, ever: labels fade out as their node nears the edge of that circle, and any text crossing it is cut off. This holds while hovering and with the mouse away from the graph too (the circle stays where the lens last was). 0 shows every label.                                                                                                                                                                                                                                 |
 | `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a selecting tap on the `scroll` lens (`tapAction: "select"`) brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                        |
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                                    |
-| `nodeSpacing`        | `40`     | The least room the graph gives each node, in pixels: the side of the square each node would get if the graph's area were shared out evenly. A graph that would be drawn tighter is drawn bigger than the canvas, and the view shows part of it (see Big graphs). Raise it to spread big graphs out more, lower it to fit more of them in; 0 always fits the whole graph in the canvas, as before. A graph drawn through the scripting API is always fitted whole.                                                                               |
+| `nodeSpacing`        | `40`     | The least room the graph gives each node, in pixels: the side of the square each node would get if the graph's area were shared out evenly. A graph that would be drawn tighter is drawn bigger than the canvas, and the view shows part of it (see Big graphs). Raise it to spread big graphs out more, lower it to fit more of them in; 0 always fits the whole graph in the canvas, as before. Graphs drawn through the scripting API overflow the same way.                                                                                 |
 | `lensEdgePan`        | `60`     | `focus` only, on a graph bigger than the canvas. How close to an edge, in pixels, the mouse has to come for the view to move that way. It moves faster the nearer the edge, up to 0.8 of the canvas's shorter side a second, and stops once the graph's edge is in view. 0 never moves the view.                                                                                                                                                                                                                                                |
 | `lensSpread`         | `20`     | `scroll` only. The least gap, in pixels on screen, between the neighbours of the highlighted node, spread out round it in the order they already sit. They go on rings the same gap apart, the first as close as that allows but clear of the node, as many as fit no further out than where the lens still draws nodes in full (see `lensHideScale`). Any left over go on rings further out, out of sight until scrolled to, the same gap apart wherever they are brought into the centre of the lens. 0 leaves the neighbours to the physics. |
 
@@ -568,7 +568,7 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
   initial: ["intro/hi"], // node IDs (simplified slugs) shown at first; leave out to show every node
   revealFade: 600, // ms a revealed node takes to fade in
   stableFit: true, // keep the canvas-sized box round the origin in view, so a small graph isn't zoomed in on
-  // A directed graph is always fitted whole to the canvas: `nodeSpacing` doesn't apply.
+  // A graph too big for the canvas overflows it as the local and global graphs do (`nodeSpacing`, `lensEdgePan`).
   canOpen: (id) => id !== "intro/hi", // whether clicking a node opens it
   onHover: (id) => {}, // the hovered node changed (null: none); called at the start of a frame
   attach: (graph) => {
@@ -598,6 +598,12 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     graph.reveal(["about", "notes"], { about: "intro/hi" }); // fade nodes in, each budding off its parent
     graph.reveal(["next"], "intro/hi", { fade: 250, pop: true }); // pop in: grow past full size, flung out
     graph.reveal(["more"], "intro/hi", { pop: true, centre: true }); // pop in at the middle of the canvas
+    // Lay nodes out unseen first: everything shown, and the view, holds still until the physics has cooled. Then each
+    // fades in the first time it is on the canvas, there and then or once the view moves to it.
+    graph.reveal(["far", "away"], { far: "about", away: "far" }, { whenSeen: true });
+    // reveal() returns a promise that resolves once the nodes are in: faded in (with whenSeen, those on the canvas once
+    // laid out), or the graph torn down.
+    graph.reveal(["last"], "about").then(() => graph.pinLabel("last", true));
     graph.setStableFit(false); // fit the graph as the local and global graphs do
     graph.nodes(); // every node: { id, text, tag, external }
     graph.links(); // every link: [source, target]
