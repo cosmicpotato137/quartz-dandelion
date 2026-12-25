@@ -555,9 +555,9 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     graph.lensMode(); // "focus" (follows the mouse) or "scroll" (touch screens)
     // Clear a hover or tap selection; on touch screens, also ease back to the graph's centre.
     graph.unfocus();
-    // Highlight a node as a hover (or a tap selection) does and bring it to the centre: on touch screens as a tap
-    // selection does; with a mouse by fitting the graph round it, zoomed out to keep all of it in view. A touch lets
-    // go of it; a mouse only once it moves onto the node or a neighbour, or presses on another node.
+    // Highlight a node as a hover (or a tap selection) does; on touch screens, also bring it to the centre as a tap
+    // selection does. A touch lets go of it; a mouse only once it moves onto the node or a neighbour, or presses on
+    // another node.
     // focus(null) clears it as unfocus() does.
     graph.focus("intro/hi");
     // Always show a node's label, even outside lensLabelRadius, except while another node's neighbourhood is

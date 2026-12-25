@@ -785,17 +785,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         var b = graphBounds();
         if (stableFit) b = withHomeBox(b);
         if (!isFinite(b.minX)) return { k: 1, x: width / 2, y: height / 2 };
-        // The focus lens draws a director's focus at the centre, with the graph fitted as if it
-        // reached as far on the far side of the node, so all of it stays in view. (The scroll lens
-        // brings it to the centre as it does a selected node, with its focus.)
-        var held = heldFocus && lensMode === "focus" ? hoveredNode() : null;
-        if (held && isFinite(held.sim.x) && isFinite(held.sim.y)) {
-          var hx = held.sim.x;
-          var hy = held.sim.y;
-          var rx = Math.max(hx - b.minX, b.maxX - hx);
-          var ry = Math.max(hy - b.minY, b.maxY - hy);
-          b = { minX: hx - rx, minY: hy - ry, maxX: hx + rx, maxY: hy + ry };
-        }
         // The whole graph fits inside the inset box; the lens only rearranges it. Fit the node
         // centres first, then again leaving room for the nodes drawn at that size. The scroll lens
         // fits the same way, then puts its focus at the centre: until it's dragged, exactly what
@@ -854,11 +843,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           var ks = spread ? fit.k : lerp(fit.k, targetFit().k, ease);
           var f = scrollFocus || defaultScrollFocus();
           moved = setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1]);
-        } else if (!heldFocus && (dragged || (hoveredNodeId !== null && !lensOutside))) {
+        } else if (dragged || (hoveredNodeId !== null && !lensOutside)) {
           // Hold the fit while dragging or hovering, so focus forces don't zoom the node back out.
           // Not while a director has the lens act as if the mouse were outside the canvas, where
-          // nothing would be hovered to hold it: the whole graph stays fitted. Nor while a
-          // director's focus is being brought to the centre.
+          // nothing would be hovered to hold it: the whole graph stays fitted.
         } else {
           var target = targetFit();
           var k = lerp(fit.k, target.k, ease);
@@ -969,7 +957,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // node.
       var centreHover = false;
       // Whether the hovered node was set by a director's focus, which holds it, whatever is under
-      // the resting mouse or the lens centre, and draws it at the centre of the canvas. A touch
+      // the resting mouse or the lens centre (and on the scroll lens, at the centre). A touch
       // lets go of it. So does the mouse, on the focus lens, only once it moves onto the node or a
       // neighbour (handing the hover to the one under it) or presses on another node.
       var heldFocus = false;
@@ -1958,10 +1946,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         },
         /**
          * Highlights node `id` (in play) as a hover or a tap selection does, whatever is under the
-         * mouse or the lens centre, and brings it to the centre of the canvas: on the scroll lens
-         * as a selecting tap does, following it until the next touch; on the focus lens by
-         * fitting the graph round it, zoomed out as far as it takes to keep the whole graph in
-         * view. A touch lets go of it; with a mouse, only moving onto the node or one of its
+         * mouse or the lens centre. On the scroll lens it is brought to the centre as a selecting
+         * tap brings a node, and followed until the next touch; the focus lens leaves the view as
+         * it is. A touch lets go of it; with a mouse, only moving onto the node or one of its
          * neighbours (which hovers that one), or pressing on another node, does. Null clears it,
          * as `unfocus` does.
          */
