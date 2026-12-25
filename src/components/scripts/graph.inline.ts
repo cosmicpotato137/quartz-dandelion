@@ -302,9 +302,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var enableHover = config.hover !== false;
       // Scroll lens (touch screens): what a tap on a node does. "open" (the default) opens it.
       // "select" brings it into the lens and highlights it, and a second tap on it opens it; a tap
-      // anywhere else only clears the highlight. With nothing highlighted, a tap on empty space
-      // brings that spot in. Selecting is then the only way a
-      // node is highlighted: the centre no longer highlights whatever is scrolled under it.
+      // on a highlighted neighbour selects that one, and a tap anywhere else only clears the
+      // highlight. With nothing highlighted, a tap on empty space brings that spot in. Selecting
+      // is then the only way a node is highlighted: the centre no longer highlights whatever is
+      // scrolled under it.
       var tapSelects = config.tapAction === "select";
       var scale = numberOr(config.scale, 1);
       var fontSize = numberOr(config.fontSize, 0.6);
@@ -1239,9 +1240,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             if (hit && hit.sim.id === hoveredNodeId) {
               // The second tap on a selected node opens it.
               openNode(hit.sim);
-            } else if (hoveredNodeId !== null) {
-              // A tap anywhere else only clears the selection: it neither selects the node under
-              // it nor moves the view (the touch already let go of following the selected node).
+            } else if (hoveredNodeId !== null && !(hit && activeIds.has(hit.sim.id))) {
+              // A tap off the selection and its highlighted neighbours only clears it: it neither
+              // selects the node under it nor moves the view (the touch already let go of
+              // following the selected node). A highlighted neighbour is selected as usual.
               updateHoverInfo(null);
             } else if (hit) {
               // The first tap selects a node: it is highlighted and eased into the lens.

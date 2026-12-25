@@ -285,10 +285,11 @@ off every highlighted link ends the hover, which releases the pin and joins the 
     neighbours, and scrolling along a highlighted link hands the hover to the neighbour at its end. With
     `hover: false`, nothing is highlighted, even while a finger is down.
   - **`"select"`** (the global graph's default) - the first tap on a node highlights it and eases it into the lens,
-    where it stays until the next touch; tapping it again opens it. While a node is highlighted, tapping anywhere else
-    (another node or empty space) only clears the highlight, without selecting or moving anything. With nothing
-    highlighted, tapping empty space brings that spot in. Only a tap highlights a node: scrolling doesn't
-    highlight what passes under the centre, and the selection stays put while you scroll.
+    where it stays until the next touch; tapping it again opens it. Tapping one of its highlighted neighbours selects
+    that one instead. Tapping anywhere else (a node that isn't highlighted, or empty space) only clears the highlight,
+    without selecting or moving anything. With nothing highlighted, tapping empty space brings that spot in. Only a
+    tap highlights a node: scrolling doesn't highlight what passes under the centre, and the selection stays put while
+    you scroll.
 
   The highlighted node's neighbours are spread out round it, with at least `lensSpread` pixels between them, so a busy
   node's links can each be followed and its neighbours tapped. They go on rings as close round the node as that gap
