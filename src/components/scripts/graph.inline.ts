@@ -1244,11 +1244,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       }
 
       // A mouse is over node `id` now (null: none): highlights it once the mouse has stayed on it
-      // for `hoverDelay` ms. Whatever is highlighted stays so while the mouse waits on another
-      // node; leaving every node, or coming back to the highlighted one, takes effect at once.
+      // for `hoverDelay` ms. Only a node that isn't highlighted waits: one already highlighted
+      // (the hovered node's neighbours) takes the hover at once, and whatever is highlighted
+      // stays so while the mouse waits on another node. Leaving every node takes effect at once.
       // Call it again as the mouse or the nodes move, so the wait starts over on another node.
       function hoverAt(id) {
-        if (id === null || id === hoveredNodeId || hoverDelay <= 0) {
+        if (id === null || activeIds.has(id) || hoverDelay <= 0) {
           var waited = pendingHoverId !== null;
           updateHoverInfo(id);
           // The node waited on showed the pointer (clicking opens it): put back the cursor for

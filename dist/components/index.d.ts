@@ -142,11 +142,11 @@ interface GraphDisplayOptions {
      */
     hoverFade: number;
     /**
-     * Mouse only: milliseconds the pointer has to stay on a node before it is highlighted, so a
-     * mouse passing over nodes on its way elsewhere doesn't highlight each one. While it waits on a
-     * node, whatever was highlighted stays highlighted. Leaving a node and returning to the
-     * highlighted one take effect at once, as do presses, taps and the touch lens. 0 highlights at
-     * once.
+     * Mouse only: milliseconds the pointer has to stay on a node that isn't highlighted before it
+     * is, so a mouse passing over nodes on its way elsewhere doesn't highlight each one. While it
+     * waits on a node, whatever was highlighted stays highlighted. Moving onto a highlighted node
+     * (the hovered node's neighbours) hovers it at once, and leaving every node clears the
+     * highlight at once, as do presses, taps and the touch lens. 0 highlights at once.
      */
     hoverDelay: number;
 }
