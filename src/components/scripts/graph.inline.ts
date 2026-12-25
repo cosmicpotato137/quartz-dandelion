@@ -785,6 +785,17 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         var b = graphBounds();
         if (stableFit) b = withHomeBox(b);
         if (!isFinite(b.minX)) return { k: 1, x: width / 2, y: height / 2 };
+        // The focus lens draws a director's focus at the centre, with the graph fitted as if it
+        // reached as far on the far side of the node, so all of it stays in view. (The scroll lens
+        // brings it to the centre as it does a selected node, with its focus.)
+        var held = heldFocus && lensMode === "focus" ? hoveredNode() : null;
+        if (held && isFinite(held.sim.x) && isFinite(held.sim.y)) {
+          var hx = held.sim.x;
+          var hy = held.sim.y;
+          var rx = Math.max(hx - b.minX, b.maxX - hx);
+          var ry = Math.max(hy - b.minY, b.maxY - hy);
+          b = { minX: hx - rx, minY: hy - ry, maxX: hx + rx, maxY: hy + ry };
+        }
         // The whole graph fits inside the inset box; the lens only rearranges it. Fit the node
         // centres first, then again leaving room for the nodes drawn at that size. The scroll lens
         // fits the same way, then puts its focus at the centre: until it's dragged, exactly what
@@ -843,10 +854,11 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           var ks = spread ? fit.k : lerp(fit.k, targetFit().k, ease);
           var f = scrollFocus || defaultScrollFocus();
           moved = setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1]);
-        } else if (dragged || (hoveredNodeId !== null && !lensOutside)) {
+        } else if (!heldFocus && (dragged || (hoveredNodeId !== null && !lensOutside))) {
           // Hold the fit while dragging or hovering, so focus forces don't zoom the node back out.
           // Not while a director has the lens act as if the mouse were outside the canvas, where
-          // nothing would be hovered to hold it: the whole graph stays fitted.
+          // nothing would be hovered to hold it: the whole graph stays fitted. Nor while a
+          // director's focus is being brought to the centre.
         } else {
           var target = targetFit();
           var k = lerp(fit.k, target.k, ease);
@@ -957,8 +969,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // node.
       var centreHover = false;
       // Whether the hovered node was set by a director's focus, which holds it, whatever is under
-      // the resting mouse or the lens centre, until the mouse next moves over the canvas or a touch
-      // starts.
+      // the resting mouse or the lens centre, and draws it at the centre of the canvas. A touch
+      // lets go of it. So does the mouse, on the focus lens, only once it moves onto the node or a
+      // neighbour (handing the hover to the one under it) or presses on another node.
       var heldFocus = false;
       // The node syncPhysics last pinned.
       var pinned = null;
@@ -1124,11 +1137,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         if (pointer || (event.pointerType === "mouse" && event.button !== 0)) return;
         // A pointer on the canvas moves the lens or the graph, even when nothing needs drawing yet.
         wake();
-        heldFocus = false;
         var p = localPoint(event);
         mousePoint = p;
         if (event.pointerType !== "touch") mouseOver = true;
         var hit = pickNode(p);
+        // A mouse pressing on empty space keeps a director's focus on the focus lens.
+        var keepHeld = heldFocus && lensMode === "focus" && event.pointerType !== "touch" && !hit;
+        if (!keepHeld) heldFocus = false;
         pointer = {
           id: event.pointerId,
           start: p,
@@ -1159,7 +1174,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             warm(0.3);
           }
           // With hover off, a press highlights nothing, unless it starts dragging the node.
-          if (enableHover || dragged) updateHoverInfo(hit ? hit.sim.id : null);
+          if ((enableHover || dragged) && !keepHeld) updateHoverInfo(hit ? hit.sim.id : null);
         } else {
           // Scroll lens: a touch lets go of where a tap was taking the view, and (with hover on,
           // unless taps select) wakes the hover at the centre.
@@ -1179,16 +1194,28 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           if (event.pointerType === "touch") return;
           if (!mouseOver) invalidate();
           mouseOver = true;
+          // A director's focus is kept until the mouse moves onto the node or a neighbour.
+          var released = false;
+          if (heldFocus && lensMode === "focus") {
+            var over = pickNode(p);
+            if (!over || !activeIds.has(over.sim.id)) {
+              canvas.style.cursor = cursorFor(over);
+              return;
+            }
+            heldFocus = false;
+            released = true;
+            if (!mouseHovers) updateHoverInfo(null);
+          }
           if (!mouseHovers) {
             // Still show that nodes are clickable, without any hover effect. The scroll lens
             // hovers at the centre, not under the mouse.
             canvas.style.cursor = cursorFor(pickNode(p));
             return;
           }
-          heldFocus = false;
           var before = hoveredNodeId;
           updateHoverInfo(hoverIdAt(p));
-          if (previous && hoveredNodeId !== null && hoveredNodeId === before) {
+          // Not when the mouse has only just reached a held focus, from wherever it was.
+          if (previous && !released && hoveredNodeId !== null && hoveredNodeId === before) {
             shiftFocus(previous, p);
           }
           return;
@@ -1293,12 +1320,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         mousePoint = null;
         mouseOver = false;
         invalidate();
-        if (lensMode === "scroll") {
-          canvas.style.cursor = "";
-        } else {
-          heldFocus = false;
-          updateHoverInfo(null);
-        }
+        if (lensMode === "scroll") canvas.style.cursor = "";
+        else if (!heldFocus) updateHoverInfo(null);
       }
 
       // The focus lens watches the mouse across the whole page, so it can start working before
@@ -1935,18 +1958,36 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         },
         /**
          * Highlights node `id` (in play) as a hover or a tap selection does, whatever is under the
-         * mouse or the lens centre, until the mouse next moves over the canvas or a touch starts;
-         * null clears it, as `unfocus` does. The view isn't moved.
+         * mouse or the lens centre, and brings it to the centre of the canvas: on the scroll lens
+         * as a selecting tap does, following it until the next touch; on the focus lens by
+         * fitting the graph round it, zoomed out as far as it takes to keep the whole graph in
+         * view. A touch lets go of it; with a mouse, only moving onto the node or one of its
+         * neighbours (which hovers that one), or pressing on another node, does. Null clears it,
+         * as `unfocus` does.
          */
         focus: function (id) {
           if (id == null) {
             handle.unfocus();
             return;
           }
-          if (!renderById.has(id) || !isInPlay(id)) return;
+          var n = renderById.get(id);
+          if (!n || !isInPlay(id)) return;
           centreHover = false;
           heldFocus = true;
           updateHoverInfo(id);
+          velocity = [0, 0];
+          if (lensMode === "scroll") {
+            var node = n.sim;
+            panTarget = {
+              at: function () {
+                return [node.x, node.y];
+              },
+              hold: true,
+            };
+          } else {
+            // The cursor shows what is under the mouse, not the held node.
+            canvas.style.cursor = cursorFor(mousePoint ? pickNode(mousePoint) : null);
+          }
           invalidate();
         },
         /** Turns the director's `stableFit` on or off. */
