@@ -129,6 +129,13 @@ interface GraphDisplayOptions {
      */
     hoverShift: number;
     /**
+     * How strongly `hoverShift` keeps the highlighted nodes off the canvas edges, 0 to 8. 1 is the
+     * curve described there; 0 treats moves towards and away from the middle alike. Above 1, moves
+     * towards the middle stop shifting them sooner (at 1/sqrt(bias) of the way to the edge), and
+     * moves away from it shift them up to `bias` times as far at the edge, pulling them back in.
+     */
+    hoverEdgeBias: number;
+    /**
      * Milliseconds the hover highlight takes to fade in or out: the hovered neighbourhood's colours
      * and labels, and the dimming of everything else. Moving straight from one node to another
      * crossfades the two neighbourhoods. 0 switches at once.

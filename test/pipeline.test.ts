@@ -854,6 +854,23 @@ describe("shiftAlong", () => {
     expect(shiftAlong(-10, 0, 100)).toBe(-10);
     expect(shiftAlong(-10, 5, 0)).toBe(-10);
   });
+
+  it("follows hoverEdgeBias", () => {
+    // 1 is the default curve.
+    expect(shiftAlong(-10, 50, 100, 1)).toBeCloseTo(shiftAlong(-10, 50, 100));
+    expect(shiftAlong(10, 50, 100, 1)).toBe(10);
+    // 0 counts every move in full.
+    expect(shiftAlong(-10, 90, 100, 0)).toBe(-10);
+    expect(shiftAlong(10, 90, 100, 0)).toBe(10);
+    // Higher stops inward moves sooner: at 1/sqrt(bias) of the way out.
+    expect(shiftAlong(-10, 50, 100, 2)).toBeCloseTo(-5);
+    expect(shiftAlong(-10, 71, 100, 2)).toBeCloseTo(0, 1);
+    expect(shiftAlong(-10, 90, 100, 2)).toBeCloseTo(0);
+    // ...and counts outward moves more near an edge, up to bias times at it.
+    expect(shiftAlong(10, 0, 100, 3)).toBe(10);
+    expect(shiftAlong(10, 50, 100, 3)).toBeCloseTo(15);
+    expect(shiftAlong(-10, -100, 100, 3)).toBeCloseTo(-30);
+  });
 });
 
 describe("lens", () => {

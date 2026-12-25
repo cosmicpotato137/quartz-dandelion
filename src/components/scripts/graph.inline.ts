@@ -537,6 +537,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // by `hoverShift` of the distance it moves across the graph.
       var hoverLinkSlack = displayNumber("hoverLinkSlack", 0);
       var hoverShift = displayNumber("hoverShift", 0, 4);
+      // How strongly that shift favours moving the highlighted nodes away from the canvas edges
+      // (shiftAlong): 0 not at all, 1 the default curve, higher sooner and harder.
+      var hoverEdgeBias = displayNumber("hoverEdgeBias", 0, 8);
       // Milliseconds the hover highlight (and the dimming and labels that go with it) takes to fade
       // in or out; 0 switches at once.
       var hoverFade = displayNumber("hoverFade", 0);
@@ -1247,8 +1250,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       function shiftFocus(from, to) {
         var midX = width / 2;
         var midY = height / 2;
-        var mx = shiftAlong(to[0] - from[0], (from[0] + to[0]) / 2 - midX, midX);
-        var my = shiftAlong(to[1] - from[1], (from[1] + to[1]) / 2 - midY, midY);
+        var mx = shiftAlong(to[0] - from[0], (from[0] + to[0]) / 2 - midX, midX, hoverEdgeBias);
+        var my = shiftAlong(to[1] - from[1], (from[1] + to[1]) / 2 - midY, midY, hoverEdgeBias);
         if (mx === 0 && my === 0) return;
         var a = screenToWorld(from[0], from[1]);
         var b = screenToWorld(from[0] + mx, from[1] + my);

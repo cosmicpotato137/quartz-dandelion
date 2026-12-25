@@ -139,6 +139,7 @@
           "lensEdgePan": 60,
           "hoverLinkSlack": 14,
           "hoverShift": 1,
+          "hoverEdgeBias": 1,
           "hoverFade": 250
         },
         "forces": {
@@ -193,6 +194,7 @@
           "lensEdgePan": 60,
           "hoverLinkSlack": 14,
           "hoverShift": 1,
+          "hoverEdgeBias": 1,
           "hoverFade": 250
         },
         "forces": {
