@@ -144,6 +144,14 @@ export interface GraphDisplayOptions {
    * crossfades the two neighbourhoods. 0 switches at once.
    */
   hoverFade: number;
+  /**
+   * Mouse only: milliseconds the pointer has to stay on a node before it is highlighted, so a
+   * mouse passing over nodes on its way elsewhere doesn't highlight each one. While it waits on a
+   * node, whatever was highlighted stays highlighted. Leaving a node and returning to the
+   * highlighted one take effect at once, as do presses, taps and the touch lens. 0 highlights at
+   * once.
+   */
+  hoverDelay: number;
 }
 
 export interface GraphForceOptions {
@@ -199,6 +207,7 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
   hoverShift: 1,
   hoverEdgeBias: 1,
   hoverFade: 250,
+  hoverDelay: 200,
 };
 
 export const defaultForceOptions: GraphForceOptions = {

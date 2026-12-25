@@ -543,6 +543,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // Milliseconds the hover highlight (and the dimming and labels that go with it) takes to fade
       // in or out; 0 switches at once.
       var hoverFade = displayNumber("hoverFade", 0);
+      // Milliseconds a mouse has to stay on a node before it is highlighted; 0 highlights at once.
+      var hoverDelay = displayNumber("hoverDelay", 0);
       // While a node is hovered, the rest of the graph moves for `restHold` ms and the hovered
       // node's neighbourhood for `focusHold` ms, then each eases to a stop over `settleFade` ms.
       var restHold = Math.max(0, forceNumber("hoverRestHold"));
@@ -1121,6 +1123,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var highlightFading = false;
       // When the current hover or drag began (performance.now() time): the physics settles from it.
       var settleStart = 0;
+      // Mouse hovering waits `hoverDelay` ms on a node before highlighting it (see hoverAt): the
+      // node it is waiting on (null: none), since when, the timer that wakes the frame loop to
+      // look again once the wait is up, and the node's sim node if the wait pinned it.
+      var pendingHoverId = null;
+      var pendingHoverSince = 0;
+      var pendingHoverTimer = 0;
+      var pendingHoverHeld = null;
       renderer.onRestored = invalidate;
 
       // The RenderNode being hovered, or null.
@@ -1214,7 +1223,66 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         simWindowStale = true;
       }
 
+      function cancelPendingHover() {
+        pendingHoverId = null;
+        if (pendingHoverTimer) {
+          clearTimeout(pendingHoverTimer);
+          pendingHoverTimer = 0;
+        }
+        // A node that is hovered or dragged by now keeps the pin that gave it.
+        var held = pendingHoverHeld;
+        pendingHoverHeld = null;
+        if (held && held !== pinned && held !== dragged && held !== followHeld) {
+          held.fx = null;
+          held.fy = null;
+        }
+      }
+
+      // A mouse is over node `id` now (null: none): highlights it once the mouse has stayed on it
+      // for `hoverDelay` ms. Whatever is highlighted stays so while the mouse waits on another
+      // node; leaving every node, or coming back to the highlighted one, takes effect at once.
+      // Call it again as the mouse or the nodes move, so the wait starts over on another node.
+      function hoverAt(id) {
+        if (id === null || id === hoveredNodeId || hoverDelay <= 0) {
+          var waited = pendingHoverId !== null;
+          updateHoverInfo(id);
+          // The node waited on showed the pointer (clicking opens it): put back the cursor for
+          // what is highlighted, as updateHoverInfo does only when the hover changes.
+          if (waited) canvas.style.cursor = cursorFor(hoveredNode());
+          return;
+        }
+        var now = performance.now();
+        if (id !== pendingHoverId) {
+          cancelPendingHover();
+          pendingHoverId = id;
+          pendingHoverSince = now;
+          var waitedOn = renderById.get(id) || null;
+          canvas.style.cursor = cursorFor(waitedOn);
+          // The node holds still under the mouse while it waits, as it will once hovered, so a
+          // graph still moving (from an earlier hover, say) doesn't carry it away first.
+          if (waitedOn && waitedOn.sim.fx == null) {
+            pendingHoverHeld = waitedOn.sim;
+            pendingHoverHeld.fx = pendingHoverHeld.x;
+            pendingHoverHeld.fy = pendingHoverHeld.y;
+          }
+        }
+        var wait = pendingHoverSince + hoverDelay - now;
+        if (wait <= 0) {
+          updateHoverInfo(id);
+          return;
+        }
+        // The frame loop may be asleep by then, with nothing else moving.
+        if (!pendingHoverTimer) {
+          pendingHoverTimer = setTimeout(function () {
+            pendingHoverTimer = 0;
+            invalidate();
+          }, wait);
+        }
+      }
+
       function updateHoverInfo(newHoveredId) {
+        // Whatever sets the hover settles any wait for a mouse hover too.
+        cancelPendingHover();
         if (newHoveredId === hoveredNodeId) return;
         hoveredNodeId = newHoveredId;
         // The hovered node and its direct neighbours, simulated only against each other (and the
@@ -1399,7 +1467,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             return;
           }
           var before = hoveredNodeId;
-          updateHoverInfo(hoverIdAt(p));
+          hoverAt(hoverIdAt(p));
           // Not when the mouse has only just reached a held focus, from wherever it was.
           if (previous && !released && hoveredNodeId !== null && hoveredNodeId === before) {
             shiftFocus(previous, p);
@@ -1508,7 +1576,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         invalidate();
         if (lensMode === "scroll") canvas.style.cursor = "";
         else if (heldFocus) setHeldPhysics(null);
-        else updateHoverInfo(null);
+        else hoverAt(null);
       }
 
       // The focus lens watches the mouse across the whole page, so it can start working before
@@ -2403,11 +2471,11 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           } else if (lensMode === "scroll") {
             if (centreHover) updateHoverInfo(centreHoverId());
           } else if (
-            (hoveredNodeId !== null || (followMoved && enableHover)) &&
+            (hoveredNodeId !== null || pendingHoverId !== null || (followMoved && enableHover)) &&
             mousePoint &&
             !pointer
           ) {
-            updateHoverInfo(hoverIdAt(mousePoint));
+            hoverAt(hoverIdAt(mousePoint));
           }
           // Fade the highlight towards whatever is hovered now (at once with no hoverFade: the
           // step is then infinite, or NaN, and approach lands on the target).
@@ -2446,6 +2514,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       }
       function teardown() {
         stopAnimation = true;
+        cancelPendingHover();
         simulation.stop();
         canvas.removeEventListener("pointerdown", onPointerDown);
         canvas.removeEventListener("pointermove", onPointerMove);
