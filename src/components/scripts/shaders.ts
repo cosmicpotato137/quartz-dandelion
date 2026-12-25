@@ -108,7 +108,11 @@ void main() {
 
 // Membrane, pass 2: turn the summed field back into a distance, then antialias and shade the edge.
 // With cells, also draw the wall between the two nearest cells (see CELL_VS), and shade towards
-// it like towards the rim.
+// it like towards the rim. The field and the cells are found at a lower resolution than the canvas
+// (see MEMBRANE_DPR in renderer.ts); this pass runs at the canvas's. The field is a smooth sum of
+// exponentials, so it is sampled with linear filtering and the edge is antialiased from the
+// interpolated distance. Walls are worked out from the cells' centres and radii, so they stay
+// sharp: only which two cells meet is looked up, at the nearest texel.
 export function compositeShader(cells: boolean): string {
   return `#version 300 es
 precision highp float;
@@ -116,6 +120,7 @@ precision highp sampler2D;
 precision highp usampler2D;
 uniform sampler2D u_field;
 uniform sampler2D u_opacity;
+uniform vec2 u_canvas;  // canvas size in device pixels
 uniform float u_blend;  // CSS pixels
 uniform float u_dpr;   // device pixels per CSS pixel
 uniform float u_glow;
@@ -132,8 +137,8 @@ uniform float u_reach;        // CSS pixels past its cells that a wall fades out
 }
 out vec4 outColor;
 void main() {
-  ivec2 px = ivec2(gl_FragCoord.xy);
-  vec4 acc = texelFetch(u_field, px, 0);
+  vec2 uv = gl_FragCoord.xy / u_canvas;
+  vec4 acc = texture(u_field, uv);
   if (acc.a < 1e-6) {
     outColor = vec4(0.0);
     return;
@@ -146,19 +151,22 @@ void main() {
   float film = 0.0;
 ${
   cells
-    ? `  uint first = texelFetch(u_first, px, 0).r;
-  uint second = texelFetch(u_second, px, 0).r;
+    ? `  ivec2 texels = textureSize(u_first, 0);
+  ivec2 at = min(ivec2(uv * vec2(texels)), texels - 1);
+  uint first = texelFetch(u_first, at, 0).r;
+  uint second = texelFetch(u_second, at, 0).r;
   if (first != 0u && second != 0u) {
-    vec2 pixels = vec2(textureSize(u_first, 0));
-    vec2 p = u_size * vec2(gl_FragCoord.x, pixels.y - gl_FragCoord.y) / pixels;
+    vec2 p = u_size * vec2(uv.x, 1.0 - uv.y);
     vec4 a = cellAt(first);
     vec4 b = cellAt(second);
     vec2 qa = p - a.xy;
     vec2 qb = p - b.xy;
     float separation = distance(a.xy, b.xy);
     if (separation > 1e-3) {
-      // Power distances differ by 2 * separation per pixel across the wall.
-      float wall = (dot(qb, qb) - b.z * b.z - dot(qa, qa) + a.z * a.z) / (2.0 * separation);
+      // Power distances differ by 2 * separation per pixel across the wall. A pixel within a
+      // texel of the wall may be on the far side of it from the cell its texel found nearest, so
+      // the distance is taken either side.
+      float wall = abs(dot(qb, qb) - b.z * b.z - dot(qa, qa) + a.z * a.z) / (2.0 * separation);
       // Walls fade out away from their cells, before the passes that find them stop.
       float beyond = max(length(qa) - a.z, length(qb) - b.z);
       float fade = 1.0 - smoothstep(0.5 * u_reach, u_reach, beyond);
@@ -178,7 +186,7 @@ ${
     : ""
 }  // Soft halo just outside the surface, fading with distance.
   float halo = u_glow * exp(-max(d, 0.0) / u_blend) * (1.0 - fill);
-  float opacity = clamp(texelFetch(u_opacity, px, 0).r / acc.a, 0.0, 1.0);
+  float opacity = clamp(texture(u_opacity, uv).r / acc.a, 0.0, 1.0);
   float alpha = (fill + halo) * opacity;
   outColor = vec4(clamp(col, 0.0, 1.0) * alpha, alpha);
 }`;

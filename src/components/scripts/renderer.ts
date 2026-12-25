@@ -2,7 +2,10 @@
 // hover is fading out, the background, then the hover highlight): membrane (field accumulation;
 // with cells, the nearest and next nearest cell; then composite) or plain lines, arrows, nodes.
 // Then labels, over everything. A layer's membrane passes cover the whole canvas, so they are
-// clipped to the box its shapes can reach. Every shader is compiled at once, and nothing is drawn
+// clipped to the box its shapes can reach. The membrane's field and cells are found at no more
+// than MEMBRANE_DPR texels per CSS pixel, however dense the screen: they are the costliest passes
+// by far (each shape covers its whole falloff), and the field is smooth enough to scale up when
+// it is shaded onto the canvas. Every shader is compiled at once, and nothing is drawn
 // until all of them are ready, which the browser can report without waiting where it supports
 // KHR_parallel_shader_compile.
 
@@ -118,6 +121,15 @@ interface Membrane {
   cells: Cells | null;
 }
 
+/** Most device pixels per CSS pixel the canvas is drawn at; denser screens are drawn at this. */
+export const MAX_DPR = 2;
+
+/**
+ * Most texels per CSS pixel of the membrane's field and cells. The field's falloff is several CSS
+ * pixels wide, so finer sampling adds nothing that can be seen, and costs the square of it.
+ */
+export const MEMBRANE_DPR = 1;
+
 const NO_CELL = new Uint32Array(4);
 const FAR = new Float32Array([1]);
 
@@ -199,10 +211,11 @@ function finishPrograms(gl: WebGL2RenderingContext, programs: Program[]) {
   }
 }
 
+/** Sets up every pass; the membrane's targets are `fieldWidth` x `fieldHeight` texels. */
 function setupResources(
   gl: WebGL2RenderingContext,
-  pixelWidth: number,
-  pixelHeight: number,
+  fieldWidth: number,
+  fieldHeight: number,
   style: OrganicStyle | null,
 ): Resources {
   const buffers: WebGLBuffer[] = [];
@@ -316,13 +329,14 @@ function setupResources(
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
-  // A canvas-sized render target.
-  function target(format: number) {
+  // A membrane render target, the size of the field. The field's own targets are sampled with
+  // linear filtering when shaded onto the (denser) canvas; the cells' integer ones can't be.
+  function target(format: number, filter: number = gl.NEAREST) {
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, format, pixelWidth, pixelHeight);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, fieldWidth, fieldHeight);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return t;
@@ -332,7 +346,7 @@ function setupResources(
     const ids: [WebGLTexture, WebGLTexture] = [target(gl.R32UI), target(gl.R32UI)];
     const depth = gl.createRenderbuffer();
     gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, pixelWidth, pixelHeight);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, fieldWidth, fieldHeight);
     let complete = true;
     const fbos = ids.map((t) => {
       const fbo = gl.createFramebuffer();
@@ -366,8 +380,8 @@ function setupResources(
   // canvas-sized targets are skipped altogether when the graph isn't organic.
   let membrane: Membrane | null = null;
   if (style && gl.getExtension("EXT_color_buffer_float")) {
-    const texture = target(gl.RGBA16F);
-    const opacity = target(gl.R16F);
+    const texture = target(gl.RGBA16F, gl.LINEAR);
+    const opacity = target(gl.R16F, gl.LINEAR);
     const fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
@@ -393,7 +407,7 @@ function setupResources(
       );
       // Without the cells' targets, the membrane is drawn without walls.
       const cells = style === "cells" ? setupCells() : null;
-      const names = ["u_field", "u_opacity", "u_blend", "u_dpr", "u_glow"];
+      const names = ["u_field", "u_opacity", "u_canvas", "u_blend", "u_dpr", "u_glow"];
       if (cells)
         names.push("u_cells", "u_first", "u_second", "u_size", "u_wall", "u_wallTint", "u_reach");
       const composite = program(FULLSCREEN_VS, compositeShader(!!cells), names);
@@ -445,7 +459,8 @@ function deleteResources(gl: WebGL2RenderingContext, r: Resources) {
 
 /**
  * Sizes `canvas` to `width` x `height` CSS pixels at `dpr` and sets up every pass, and the
- * membrane in `style` (none when null). Returns null when the browser has no WebGL2.
+ * membrane in `style` (none when null), whose field is found at no more than MEMBRANE_DPR. Returns
+ * null when the browser has no WebGL2.
  */
 export function createRenderer(
   canvas: HTMLCanvasElement,
@@ -456,6 +471,9 @@ export function createRenderer(
 ): Renderer | null {
   const pixelWidth = Math.max(1, Math.round(width * dpr));
   const pixelHeight = Math.max(1, Math.round(height * dpr));
+  const fieldScale = Math.min(dpr, MEMBRANE_DPR);
+  const fieldWidth = Math.max(1, Math.round(width * fieldScale));
+  const fieldHeight = Math.max(1, Math.round(height * fieldScale));
   canvas.width = pixelWidth;
   canvas.height = pixelHeight;
   canvas.style.width = width + "px";
@@ -474,7 +492,7 @@ export function createRenderer(
   // waiting for them.
   const parallel = gl.getExtension("KHR_parallel_shader_compile");
 
-  let res: Resources | null = setupResources(gl, pixelWidth, pixelHeight, style);
+  let res: Resources | null = setupResources(gl, fieldWidth, fieldHeight, style);
   let atlasSource: TexImageSource | null = null;
   // The node images, and how much of them the image array holds: its layer size and count, and
   // which source each layer was last uploaded from.
@@ -564,7 +582,7 @@ export function createRenderer(
   function onRestored() {
     if (destroyed) return;
     try {
-      res = setupResources(gl, pixelWidth, pixelHeight, style);
+      res = setupResources(gl, fieldWidth, fieldHeight, style);
       uploaded = [];
       uploadAtlas();
       uploadImages();
@@ -586,23 +604,26 @@ export function createRenderer(
     gl.uniform2f(p.u["u_size"] ?? null, width, height);
   }
 
-  // Device pixels per CSS pixel, across and down, exactly as the viewport maps them.
-  const sx = pixelWidth / width;
-  const sy = pixelHeight / height;
-
-  // The scissor box (x, y from the bottom, width, height in device pixels) for `box` (left, top,
-  // right, bottom in CSS pixels), a pixel bigger all round and cut to the canvas. Null if none of
-  // it is on the canvas; the whole canvas if the box isn't finite.
+  // The scissor box (x, y from the bottom, width, height in pixels) for `box` (left, top, right,
+  // bottom in CSS pixels) on a target of `pw` x `ph` pixels spanning the canvas, a pixel bigger
+  // all round and cut to the target. Null if none of it is on the target; the whole target if the
+  // box isn't finite. The pixel to spare also covers what linear filtering reads of the field
+  // just past the box.
   function scissorBox(
     box: [number, number, number, number],
+    pw: number,
+    ph: number,
   ): [number, number, number, number] | null {
-    if (!box.every(Number.isFinite)) return [0, 0, pixelWidth, pixelHeight];
+    if (!box.every(Number.isFinite)) return [0, 0, pw, ph];
+    // Pixels per CSS pixel, across and down, exactly as the viewport maps them.
+    const sx = pw / width;
+    const sy = ph / height;
     const left = Math.max(0, Math.floor(box[0] * sx) - 1);
-    const right = Math.min(pixelWidth, Math.ceil(box[2] * sx) + 1);
+    const right = Math.min(pw, Math.ceil(box[2] * sx) + 1);
     const top = Math.max(0, Math.floor(box[1] * sy) - 1);
-    const bottom = Math.min(pixelHeight, Math.ceil(box[3] * sy) + 1);
+    const bottom = Math.min(ph, Math.ceil(box[3] * sy) + 1);
     if (right <= left || bottom <= top) return null;
-    return [left, pixelHeight - bottom, right - left, bottom - top];
+    return [left, ph - bottom, right - left, bottom - top];
   }
 
   const renderer: Renderer = {
@@ -725,18 +746,21 @@ export function createRenderer(
         return data;
       }
 
-      // The field is summed in its own target, then shaded onto the canvas. Every pass that covers
-      // the canvas (clearing the targets, the composite) is clipped to the box the layer's shapes
-      // can reach: nothing outside it is drawn, and nothing outside it is read.
+      // The field is summed in its own target, at the field's resolution, then shaded onto the
+      // canvas. Every pass that covers the canvas (clearing the targets, the composite) is clipped
+      // to the box the layer's shapes can reach: nothing outside it is drawn, and nothing outside
+      // it is read.
       function drawMembrane(membrane: Membrane, layer: SceneLayer, index: number) {
         if (!m) return;
         // Cover the whole falloff plus a couple of pixels for antialiasing.
         const pad = FIELD_CUTOFF * blend + 2;
         const reach = fieldBounds(layer.field, pad, m.edgeWidth);
-        const box = reach && scissorBox(reach);
-        if (!box) return;
+        const box = reach && scissorBox(reach, pixelWidth, pixelHeight);
+        const fieldBox = reach && scissorBox(reach, fieldWidth, fieldHeight);
+        if (!box || !fieldBox) return;
         gl.enable(gl.SCISSOR_TEST);
-        gl.scissor(box[0], box[1], box[2], box[3]);
+        gl.viewport(0, 0, fieldWidth, fieldHeight);
+        gl.scissor(fieldBox[0], fieldBox[1], fieldBox[2], fieldBox[3]);
         gl.bindFramebuffer(gl.FRAMEBUFFER, membrane.fbo);
         gl.clear(gl.COLOR_BUFFER_BIT);
         const p = membrane.field;
@@ -753,9 +777,12 @@ export function createRenderer(
         const cellData = cells ? findCells(cells, layer, index) : null;
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, pixelWidth, pixelHeight);
+        gl.scissor(box[0], box[1], box[2], box[3]);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         const c = membrane.composite;
         gl.useProgram(c.program);
+        gl.uniform2f(c.u["u_canvas"] ?? null, pixelWidth, pixelHeight);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, membrane.texture);
         gl.uniform1i(c.u["u_field"] ?? null, 0);

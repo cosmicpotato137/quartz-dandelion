@@ -36,7 +36,7 @@ import {
   shiftAlong,
   unproject,
 } from "./lens";
-import { createRenderer } from "./renderer";
+import { MAX_DPR, createRenderer } from "./renderer";
 import {
   SHAPE_DIAMOND,
   SHAPE_DISC,
@@ -463,7 +463,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var width = graph.offsetWidth;
       // The size comes from the stylesheet or the width/height options; 250px only if the box has none.
       var height = graph.offsetHeight || 250;
-      var dpr = window.devicePixelRatio || 1;
+      // Drawn at no more than MAX_DPR device pixels per CSS pixel: phones at 3x would shade 2.25
+      // times the pixels of 2x for edges hardly anyone can tell apart.
+      var dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
 
       var canvas = document.createElement("canvas");
       canvas.style.display = "block";
