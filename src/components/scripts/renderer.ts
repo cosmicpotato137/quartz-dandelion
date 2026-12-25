@@ -56,7 +56,7 @@ export interface Renderer {
   /**
    * The node images (see images.ts), all `size` pixels square: layer i of the image array, which
    * nodes' `imageLayer` points into, is `layers[i]`, or blank while it is null. Only layers that
-   * changed since the last call are uploaded, and only their mipmaps are rebuilt.
+   * changed since the last call are uploaded; the array's mipmaps are then rebuilt.
    */
   setImages(size: number, layers: readonly (TexImageSource | null)[]): void;
   /**
@@ -134,8 +134,6 @@ interface Resources {
   label: Pass;
   atlas: WebGLTexture;
   images: WebGLTexture;
-  /** Read and draw framebuffers for building one image layer's mipmaps (see `layerMipmaps`). */
-  mipFbos: [WebGLFramebuffer, WebGLFramebuffer];
 }
 
 // The node pass samples node images from this texture unit, which nothing else uses.
@@ -407,11 +405,6 @@ function setupResources(
     }
   }
 
-  const mipFbos: [WebGLFramebuffer, WebGLFramebuffer] = [
-    gl.createFramebuffer(),
-    gl.createFramebuffer(),
-  ];
-
   return {
     buffers,
     programs,
@@ -423,7 +416,6 @@ function setupResources(
     label,
     atlas,
     images,
-    mipFbos,
   };
 }
 
@@ -449,7 +441,6 @@ function deleteResources(gl: WebGL2RenderingContext, r: Resources) {
   }
   gl.deleteTexture(r.atlas);
   gl.deleteTexture(r.images);
-  for (const fbo of r.mipFbos) gl.deleteFramebuffer(fbo);
 }
 
 /**
@@ -512,53 +503,14 @@ export function createRenderer(
 
   // Mip levels of each image layer: down to 1 x 1. The layer size is a power of two.
   let imageLevels = 1;
-  // Whether one layer's mipmaps can be built on their own (see `layerMipmaps`); if not, the whole
-  // array's are rebuilt whenever a layer changes. Found out when the array is allocated.
-  let mipBlits = true;
 
-  // Builds layer `layer`'s smaller mip levels from its full-size image, each by halving the level
-  // above it (a linear blit samples each 2 x 2 block at its centre: their average), and leaves the
-  // other layers' alone.
-  function layerMipmaps(r: Resources, layer: number) {
-    const [read, draw] = r.mipFbos;
-    let size = imageSize;
-    for (let level = 1; level < imageLevels; level++) {
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
-      gl.framebufferTextureLayer(
-        gl.READ_FRAMEBUFFER,
-        gl.COLOR_ATTACHMENT0,
-        r.images,
-        level - 1,
-        layer,
-      );
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
-      gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, r.images, level, layer);
-      const half = Math.max(1, size >> 1);
-      gl.blitFramebuffer(0, 0, size, size, 0, 0, half, half, gl.COLOR_BUFFER_BIT, gl.LINEAR);
-      size = half;
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  }
-
-  // Whether the mipmap framebuffers work with the image array: tried on its first two levels.
-  function canBlitMipmaps(r: Resources): boolean {
-    if (imageLevels < 2) return false;
-    const [read, draw] = r.mipFbos;
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
-    gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, r.images, 0, 0);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
-    gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, r.images, 1, 0);
-    const complete =
-      gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE &&
-      gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return complete;
-  }
-
-  // Uploads the image layers that changed since they were last uploaded, premultiplied, and builds
-  // their mipmaps. Every layer has its own, so no image bleeds into another when drawn small, and
-  // an image loading later leaves the others' as they are. The array (with room for every mip
-  // level) is reallocated, and every layer uploaded, when its size or count changes.
+  // Uploads the image layers that changed since they were last uploaded, premultiplied, and
+  // rebuilds the array's mipmaps. Every layer has its own, so no image bleeds into another when
+  // drawn small. Nodes away from the lens centre are drawn from the smaller levels, so they must
+  // be built by generateMipmap: building them by blitting level to level through framebuffers
+  // left them blank on some phones, fading every image out away from the centre. Images arrive
+  // at most once a frame, so rebuilding every layer's costs little. The array (with room for
+  // every mip level) is reallocated, and every layer uploaded, when its size or count changes.
   function uploadImages() {
     const r = res;
     if (!r || imageSize === 0 || imageLayers.length === 0) return;
@@ -578,11 +530,10 @@ export function createRenderer(
       );
       setSampling(gl.TEXTURE_2D_ARRAY);
       uploaded = imageLayers.map(() => null);
-      mipBlits = canBlitMipmaps(r);
     }
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, r.images);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    const changed: number[] = [];
+    let changed = false;
     imageLayers.forEach((source, layer) => {
       if (!source || source === uploaded[layer]) return;
       gl.texSubImage3D(
@@ -599,17 +550,10 @@ export function createRenderer(
         source,
       );
       uploaded[layer] = source;
-      changed.push(layer);
+      changed = true;
     });
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    if (changed.length === 0) return;
-    if (!mipBlits) {
-      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-      return;
-    }
-    // Blits are clipped by the scissor box like draws.
-    gl.disable(gl.SCISSOR_TEST);
-    for (const layer of changed) layerMipmaps(r, layer);
+    if (changed) gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
   }
 
   function onLost(e: Event) {
