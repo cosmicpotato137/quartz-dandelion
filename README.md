@@ -10,6 +10,8 @@ The Graph View component for Quartz - visualize your digital garden as an intera
 - 🏷️ **Tag Support** - Visualize tags as nodes in the graph
 - 🔗 **External Links** - Show each external link as its own node, labelled with its link text
 - 🔍 **Lens** - The graph fits the canvas (a big one overflows it, and the view follows the mouse to an edge); nodes grow under the mouse, or under a lens held at the centre on touch screens
+- 🔎 **Zoom** - Wheel, trackpad pinch or two-finger pinch zooms the global graph in and out, within set limits
+- 🏠 **Home Button** - The global graph opens on the current page, highlighted, and a button brings you back to it
 - 💾 **Visited Tracking** - Highlights pages you've already visited
 - ⌨️ **Keyboard Shortcuts** - Press `Ctrl/Cmd + G` to toggle the global graph
 
@@ -72,8 +74,16 @@ ExternalPlugin.Graph({
 interface D3Config {
   /** Let a mouse move nodes under the "focus" lens; always off on touch screens (scrolling by touch and drag always works) */
   drag: boolean;
-  /** Deprecated and ignored: the lens replaces zooming and panning */
+  /** Zoom with the mouse wheel, a trackpad pinch or two fingers (local false, global true) */
   zoom: boolean;
+  /** With zoom: how far in, as a percentage of the size the graph is first drawn at (default 400) */
+  maxZoomIn?: number;
+  /** With zoom: how far out, as a percentage of the size the graph is first drawn at (1 to 100, default 25) */
+  maxZoomOut?: number;
+  /** Show a button that highlights the current page and brings it back into view (local false, global true) */
+  homeButton?: boolean;
+  /** Highlight the current page when the graph opens, as the home button does (local false, global true) */
+  focusCurrent?: boolean;
   /** Depth of connections to show (-1 for all) */
   depth: number;
   /** How spread out the graph is under the lens (1 = default) */
@@ -145,8 +155,10 @@ interface D3Config {
     lensSmoothing: number;
     /** Milliseconds to blend between the pull outside the graph and the lens inside it */
     lensTransition: number;
-    /** Scroll lens: least gap in pixels between the hovered node's neighbours, spread round it (0 = off) */
+    /** Scroll lens: least gap in pixels between the highlighted node's neighbours, spread round it (default 0 = off: physics as on desktop) */
     lensSpread: number;
+    /** Scroll lens: how far the graph moves per pixel a finger drags it, at the centre (0.1 to 10, default 2) */
+    scrollSpeed: number;
     /** Least room in pixels the graph gives each node; a graph that would be tighter is drawn bigger than the canvas (0 = always fit) */
     nodeSpacing: number;
     /** Focus lens, graph bigger than the canvas: pixels from an edge at which the mouse moves the view that way (0 = off) */
@@ -175,8 +187,12 @@ interface D3Config {
     hoverRestHold: number;
     /** While hovering or dragging, milliseconds the hovered neighbourhood (or, dragging, the whole graph) moves before easing to a stop */
     hoverFocusHold: number;
-    /** Milliseconds hover settling takes to ease motion down to nothing */
+    /** Milliseconds hover settling, stopAfter and stopEnergy take to ease motion down to nothing */
     hoverSettleFade: number;
+    /** Seconds the physics runs after whatever last set it going before it is brought to a stop (0 = never) */
+    stopAfter: number;
+    /** Percent of its peak energy at which the hovered group, or the rest, is brought to a stop (0 = never) */
+    stopEnergy: number;
   };
 }
 
@@ -247,7 +263,8 @@ the membrane can become spongy; lower `organicBlend` to tighten it.
 
 ## Lens
 
-There is no zooming. The graph is fitted inside the canvas (a big one overflows it), and a radial lens decides how big
+The graph is fitted inside the canvas (a big one overflows it; the global graph can also be zoomed, see Zooming
+below), and a radial lens decides how big
 each node is drawn, in the spirit of M. C. Escher's _Circle Limit_ prints: nodes are largest at the lens centre and
 shrink towards the rim, which they never cross. Nodes squeezed small enough near the rim fade away, and nodes near the
 lens centre shorten the rest length of their links, more the closer the lens comes. Repulsion, centering and collision
@@ -301,11 +318,16 @@ off every highlighted link ends the hover, which releases the pin and joins the 
     tap highlights a node: scrolling doesn't highlight what passes under the centre, and the selection stays put while
     you scroll.
 
-  The highlighted node's neighbours are spread out round it, with at least `lensSpread` pixels between them, so a busy
-  node's links can each be followed and its neighbours tapped. They go on rings as close round the node as that gap
-  allows, as many as fit inside the part of the lens that draws them in full; any left over go on rings further out,
-  out of sight until you scroll towards them, spaced so they stand apart wherever you scroll to. A link to each one
-  shows the way.
+  A highlighted (selected or centre-hovered) node is simulated exactly as a hovered node is with a mouse: pinned, its
+  neighbourhood gathering round it apart from the rest of the graph, kept where the lens draws it in full, and the
+  scale held while it lasts. With `lensSpread` above 0, its neighbours are instead spread out round it, with at least
+  that many pixels between them, so a busy node's links can each be followed and its neighbours tapped. They go on
+  rings as close round the node as that gap allows, as many as fit inside the part of the lens that draws them in
+  full; any left over go on rings further out, out of sight until you scroll towards them, spaced so they stand apart
+  wherever you scroll to. A link to each one shows the way.
+
+  A finger moves the graph `scrollSpeed` times as far as itself at the centre of the lens (2 by default), and a fling
+  carries it as much further, so a big graph can be crossed in a few swipes.
 
 `lens: "auto"` picks `scroll` when the main pointer is coarse (a touch screen) and `focus` otherwise. The global graph
 opens as a square, so the lens has as much room in every direction.
@@ -326,26 +348,52 @@ view. Moving nodes still feel the push of the still ones, so the edge of the sim
 collapses in. The hovered (or selected) node's neighbours always move, so a neighbour out of sight slides in towards
 it. The first layout is worked out with every node, before anything is held still.
 
+### Zooming
+
+With `zoom` on (the global graph's default), the mouse wheel zooms the graph in and out round the pointer, as does a
+trackpad pinch; on a touch screen, two fingers pinch to zoom round the point between them, and drag the graph along
+as they move. Lifting one finger carries on scrolling with the other. The zoom goes from `maxZoomOut` percent of the
+size the graph is first drawn at (25 by default) to `maxZoomIn` percent (400). Zoomed out, a big graph that overflowed
+the canvas may fit it after all; zoomed in, a small one overflows it, and the view moves as for any big graph
+(`lensEdgePan`, or dragging). The lens magnifies the graph as zoomed. The view never shows past the graph's own edge,
+so zooming near an edge of a graph that only just overflows moves the graph less than the pointer. Without `zoom` the
+wheel scrolls the page as usual.
+
+### The home button and the current page
+
+The global graph opens on the current page: it is highlighted as if hovered (its neighbourhood lit, with
+`focusOnHover`, the rest dimmed), and the view centres on it as far as the graph allows. This is the same highlight
+quartz-graph-intro gives its last intro page at the end of its finale: the physics carries on as if nothing were
+highlighted, and with a mouse the highlight stays until the mouse moves onto the page or one of its neighbours (which
+then takes the hover) or presses on another node; a touch lets go of it, and on a touch screen the page is also brought
+to the centre of the lens and followed there. The home button (a house, in the top right corner, beside the tag toggle)
+does the same at any time, and also zooms back to the size the graph was first drawn at. `focusCurrent` and
+`homeButton` turn each off (`false`), or on for the local graph.
+
+Every graph button shows what it does in a tooltip below it, on screens that can hover, and when focused from the
+keyboard. The local graph's button that opens the global graph is drawn as an "expand" arrow pair.
+
 ### Tuning the lens
 
 All of these go under `display`, separately for `localGraph` and `globalGraph`.
 
-| Setting              | Default  | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| -------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lens`               | `"auto"` | `"focus"`, `"scroll"`, or `"auto"` to pick by device.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `lensMagnification`  | `5`      | How much bigger nodes are at the lens centre than in the plain layout, 1 to 16. Higher is a stronger zoom: the area under the lens spreads out more and the rest is squeezed harder against the rim. At 1 the lens does nothing.                                                                                                                                                                                                                                                                                                                |
-| `lensReach`          | `50`     | `focus` only. How many pixels outside the graph the mouse starts drawing nodes towards itself. The pull grows linearly from nothing at this distance to `lensPull` at the graph's edge. Inside, the lens magnifies instead, easing over without a jump. 0 turns the pull off.                                                                                                                                                                                                                                                                   |
-| `lensPull`           | `0.4`    | `focus` only. How strongly nodes move towards a mouse approaching from outside, 0 to 0.9. The lens runs in reverse: space contracts towards the point on the edge nearest the mouse, so nodes in the middle of the graph move furthest. Nodes grow by the inverse of the centre contraction nearest the mouse, easing back to normal size at the far rim.                                                                                                                                                                                       |
-| `lensLinkPull`       | `0.5`    | How much links near the lens shorten their rest length, as a fraction of their normal length, 0 to 0.9. Every node near the lens shortens its links, more the closer the lens is. On hover, the node is pinned and this pull is amplified up to 90% on its incident links, and the hovered neighbourhood and the rest are simulated separately (see Lens above). The D3 simulation balances link springs, repulsion, centering and collision forces, and the canvas fit is held until hover ends. 0 turns link contraction off.                 |
-| `lensLinkPullRadius` | `100`    | How close, in pixels from a node's edge, the lens centre has to come before the node starts pulling. The pull eases up from nothing at this distance to full on the node. Larger values make the effect start earlier and blend between more nodes.                                                                                                                                                                                                                                                                                             |
-| `lensInset`          | `24`     | Pixels between the canvas edge and the box nodes are confined to. Raise it if node edges still touch the border. Labels are also kept inside the canvas: they slide in from the sides and move above nodes near the bottom.                                                                                                                                                                                                                                                                                                                     |
-| `lensHideScale`      | `0.9`    | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it's gone at two thirds of it (0.6 by default). Higher hides more of the rim; 0 never hides nodes. Hiding grows with `lensMagnification`, since a stronger lens squeezes the rim harder.                                                                                                                                                                                                                                                              |
-| `lensLabelRadius`    | `160`    | No text is drawn more than this many pixels from the lens centre, ever: labels fade out as their node nears the edge of that circle, and any text crossing it is cut off. This holds while hovering and with the mouse away from the graph too (the circle stays where the lens last was). 0 shows every label.                                                                                                                                                                                                                                 |
-| `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a selecting tap on the `scroll` lens (`tapAction: "select"`) brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                        |
-| `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                                    |
-| `nodeSpacing`        | `40`     | The least room the graph gives each node, in pixels: the side of the square each node would get if the graph's area were shared out evenly. A graph that would be drawn tighter is drawn bigger than the canvas, and the view shows part of it (see Big graphs). Raise it to spread big graphs out more, lower it to fit more of them in; 0 always fits the whole graph in the canvas, as before. Graphs drawn through the scripting API overflow the same way.                                                                                 |
-| `lensEdgePan`        | `60`     | `focus` only, on a graph bigger than the canvas. How close to an edge, in pixels, the mouse has to come for the view to move that way. It moves faster the nearer the edge, up to 0.8 of the canvas's shorter side a second, and stops once the graph's edge is in view. 0 never moves the view.                                                                                                                                                                                                                                                |
-| `lensSpread`         | `20`     | `scroll` only. The least gap, in pixels on screen, between the neighbours of the highlighted node, spread out round it in the order they already sit. They go on rings the same gap apart, the first as close as that allows but clear of the node, as many as fit no further out than where the lens still draws nodes in full (see `lensHideScale`). Any left over go on rings further out, out of sight until scrolled to, the same gap apart wherever they are brought into the centre of the lens. 0 leaves the neighbours to the physics. |
+| Setting              | Default  | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lens`               | `"auto"` | `"focus"`, `"scroll"`, or `"auto"` to pick by device.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `lensMagnification`  | `5`      | How much bigger nodes are at the lens centre than in the plain layout, 1 to 16. Higher is a stronger zoom: the area under the lens spreads out more and the rest is squeezed harder against the rim. At 1 the lens does nothing.                                                                                                                                                                                                                                                                                                                                        |
+| `lensReach`          | `50`     | `focus` only. How many pixels outside the graph the mouse starts drawing nodes towards itself. The pull grows linearly from nothing at this distance to `lensPull` at the graph's edge. Inside, the lens magnifies instead, easing over without a jump. 0 turns the pull off.                                                                                                                                                                                                                                                                                           |
+| `lensPull`           | `0.4`    | `focus` only. How strongly nodes move towards a mouse approaching from outside, 0 to 0.9. The lens runs in reverse: space contracts towards the point on the edge nearest the mouse, so nodes in the middle of the graph move furthest. Nodes grow by the inverse of the centre contraction nearest the mouse, easing back to normal size at the far rim.                                                                                                                                                                                                               |
+| `lensLinkPull`       | `0.5`    | How much links near the lens shorten their rest length, as a fraction of their normal length, 0 to 0.9. Every node near the lens shortens its links, more the closer the lens is. On hover, the node is pinned and this pull is amplified up to 90% on its incident links, and the hovered neighbourhood and the rest are simulated separately (see Lens above). The D3 simulation balances link springs, repulsion, centering and collision forces, and the canvas fit is held until hover ends. 0 turns link contraction off.                                         |
+| `lensLinkPullRadius` | `100`    | How close, in pixels from a node's edge, the lens centre has to come before the node starts pulling. The pull eases up from nothing at this distance to full on the node. Larger values make the effect start earlier and blend between more nodes.                                                                                                                                                                                                                                                                                                                     |
+| `lensInset`          | `24`     | Pixels between the canvas edge and the box nodes are confined to. Raise it if node edges still touch the border. Labels are also kept inside the canvas: they slide in from the sides and move above nodes near the bottom.                                                                                                                                                                                                                                                                                                                                             |
+| `lensHideScale`      | `0.9`    | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it's gone at two thirds of it (0.6 by default). Higher hides more of the rim; 0 never hides nodes. Hiding grows with `lensMagnification`, since a stronger lens squeezes the rim harder.                                                                                                                                                                                                                                                                                      |
+| `lensLabelRadius`    | `160`    | No text is drawn more than this many pixels from the lens centre, ever: labels fade out as their node nears the edge of that circle, and any text crossing it is cut off. This holds while hovering and with the mouse away from the graph too (the circle stays where the lens last was). 0 shows every label.                                                                                                                                                                                                                                                         |
+| `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a selecting tap on the `scroll` lens (`tapAction: "select"`) brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                                                |
+| `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                                                            |
+| `nodeSpacing`        | `40`     | The least room the graph gives each node, in pixels: the side of the square each node would get if the graph's area were shared out evenly. A graph that would be drawn tighter is drawn bigger than the canvas, and the view shows part of it (see Big graphs). Raise it to spread big graphs out more, lower it to fit more of them in; 0 always fits the whole graph in the canvas, as before. Graphs drawn through the scripting API overflow the same way.                                                                                                         |
+| `lensEdgePan`        | `60`     | `focus` only, on a graph bigger than the canvas. How close to an edge, in pixels, the mouse has to come for the view to move that way. It moves faster the nearer the edge, up to 0.8 of the canvas's shorter side a second, and stops once the graph's edge is in view. 0 never moves the view.                                                                                                                                                                                                                                                                        |
+| `scrollSpeed`        | `2`      | `scroll` only. How far the graph moves for each pixel a finger drags it, at the centre of the lens, and how far a fling carries it, as a multiple of the finger's own movement, 0.1 to 10. 1 keeps the graph under the finger at the centre.                                                                                                                                                                                                                                                                                                                            |
+| `lensSpread`         | `0`      | `scroll` only. The least gap, in pixels on screen, between the neighbours of the highlighted node, spread out round it in the order they already sit. They go on rings the same gap apart, the first as close as that allows but clear of the node, as many as fit no further out than where the lens still draws nodes in full (see `lensHideScale`). Any left over go on rings further out, out of sight until scrolled to, the same gap apart wherever they are brought into the centre of the lens. 0 leaves the neighbours to the physics, as on the `focus` lens. |
 
 ### Tuning hover
 
@@ -374,7 +422,17 @@ plugins:
 | `display.hoverDelay`     | `200`   | Mouse only. Milliseconds the pointer has to stay on a node that isn't highlighted before it is, so a mouse passing over nodes on its way elsewhere doesn't highlight each one. While it waits on a node, whatever was highlighted stays highlighted. Moving onto a highlighted node (one of the hovered node's neighbours) hovers it at once, and leaving every node clears the highlight at once, as do presses, taps and the touch lens. 0 highlights at once. |
 | `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover starts before it eases to a stop. While a node is dragged, the whole graph follows `hoverFocusHold` instead.                                                                                                                                                                                                                                                                                       |
 | `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered or dragged node's neighbourhood keeps moving before it eases to a stop. Each move of a dragged node restarts the clock.                                                                                                                                                                                                                                                                                                                 |
-| `forces.hoverSettleFade` | `1000`  | Milliseconds either group takes to ease from moving to standing still. 0 stops it at once.                                                                                                                                                                                                                                                                                                                                                                       |
+| `forces.hoverSettleFade` | `1000`  | Milliseconds either group takes to ease from moving to standing still, here and for `stopAfter` and `stopEnergy`. 0 stops it at once.                                                                                                                                                                                                                                                                                                                            |
+| `forces.stopAfter`       | `10`    | Seconds the physics runs before it is brought to a stop (easing out over `hoverSettleFade`, so stopped by then), counted from whatever last set it going: the graph loading, a hover beginning or ending, a drag moving a node, nodes being revealed, or the lens pulling links in. Both groups (hovered and rest) stop by then at the latest. 0 never stops it this way.                                                                                        |
+| `forces.stopEnergy`      | `0.001` | Percent of its peak energy at which the physics is brought to a stop (easing out over `hoverSettleFade`). The energy is the nodes' kinetic energy, the sum of their squared speeds, compared with the most it has been since whatever last set the physics going; the hovered group and the rest are measured and stopped separately. See below for choosing a value. 0 never stops it this way.                                                                 |
+
+`stopAfter` and `stopEnergy` cap how long the graph keeps moving, which saves battery on big graphs. Energy goes as
+speed squared, so `stopEnergy: 0.01` means "a hundredth of the fastest speed". The first layout starts with a burst
+(the nodes spring apart from where d3 puts them), so it falls below a given share of its peak early: on a 150-node
+test graph the default `0.001` ends the first layout after about 3 seconds instead of 6, with nodes a few pixels short of
+where they would have settled, while `0.01` ends it after 2 seconds, up to 50 pixels short. While a node is hovered
+the physics is kept warm on purpose, so its energy levels off at a few percent of its peak rather than falling away:
+there `hoverRestHold`, `hoverFocusHold` and `stopAfter` are what stop it.
 
 These existing settings also change how the lens looks:
 
@@ -501,6 +559,8 @@ By default, the local graph:
 
 - Shows 1 level of connections (direct links only)
 - Dragging enabled
+- An "expand" button in the top right corner opens the global graph
+- No zooming: the mouse wheel scrolls the page
 - Lens picked by device (`focus` with a mouse, `scroll` on touch)
 - Tags shown as nodes
 - External links shown as nodes
@@ -512,8 +572,10 @@ By default, the local graph:
 By default, the global graph:
 
 - Shows all connections (depth: -1)
-- Opens in a square modal when clicking the graph icon
+- Opens in a square modal when clicking the expand button
 - Keyboard shortcut: `Ctrl/Cmd + G`
+- Opens on the current page, highlighted; a home button brings you back to it
+- Zooms with the mouse wheel, a trackpad pinch or two fingers, from 25% to 400%
 - Focus on hover enabled (dims non-connected nodes)
 - External links shown as nodes
 - Click outside or press Escape to close
@@ -570,6 +632,7 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
   stableFit: true, // keep the canvas-sized box round the origin in view, so a small graph isn't zoomed in on
   // A graph too big for the canvas overflows it as the local and global graphs do (`nodeSpacing`, `lensEdgePan`).
   canOpen: (id) => id !== "intro/hi", // whether clicking a node opens it
+  zoom: false, // whether it can be zoomed from the start (if its `zoom` option allows); see allowZoom
   onHover: (id) => {}, // the hovered node changed (null: none); called at the start of a frame
   attach: (graph) => {
     // Called once, before the first frame.
@@ -605,6 +668,7 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     // laid out), or the graph torn down.
     graph.reveal(["last"], "about").then(() => graph.pinLabel("last", true));
     graph.setStableFit(false); // fit the graph as the local and global graphs do
+    graph.allowZoom(true); // let it be zoomed (if its `zoom` option allows); false stops it
     graph.nodes(); // every node: { id, text, tag, external }
     graph.links(); // every link: [source, target]
     graph.isRevealed("about");
@@ -617,7 +681,8 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
 `baseConfig` reads `static/graphConfig.json`, which the plugin's emitter writes: the local and global graph settings
 exactly as the Graph component uses them. The caller owns the container: the graph doesn't redraw it on navigation or a
 resize. A theme change recolours it in place (`window.quartzGraph.recolours` is true for graph versions that do). Without a
-director the local and global graphs behave exactly as before.
+director the local and global graphs behave exactly as before. A directed graph has no home button and doesn't
+highlight the current page by itself (`homeButton` and `focusCurrent` are ignored): the director decides that.
 
 ## Development
 

@@ -1,22 +1,58 @@
-// Shared by the global graph button and the tag toggle.
+// Shared by every graph button: the global graph button, and the home button and tag toggle the
+// graph script adds. Each shows its `data-tooltip` below it, right-aligned, so it stays inside the
+// graph's box, on screens that can hover (or when focused from the keyboard).
 %graph-button {
   cursor: pointer;
   background: none;
   border: none;
   color: var(--dark);
-  opacity: 0.5;
   width: 24px;
   height: 24px;
-  position: absolute;
   padding: 0.2rem;
   margin: 0.3rem;
-  top: 0;
-  right: 0;
   border-radius: 4px;
   transition: background-color 0.5s ease;
 
+  // Faded, without fading the tooltip with it.
+  & > svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    opacity: 0.5;
+  }
+
   &:hover {
-    background-color: var(--lightgray);
+    background-color: color-mix(in srgb, var(--lightgray) 50%, transparent);
+  }
+
+  &[data-tooltip]::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 1;
+    padding: 0.15rem 0.45rem;
+    border-radius: 4px;
+    background-color: var(--dark);
+    color: var(--light);
+    font-family: var(--bodyFont);
+    font-size: 0.75rem;
+    line-height: 1.4;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+  }
+
+  @media (hover: hover) {
+    &[data-tooltip]:hover::after {
+      opacity: 1;
+      transition-delay: 0.4s;
+    }
+  }
+
+  &[data-tooltip]:focus-visible::after {
+    opacity: 1;
   }
 }
 
@@ -51,10 +87,13 @@
 
     & > .global-graph-icon {
       @extend %graph-button;
+      position: absolute;
+      top: 0;
+      right: 0;
     }
 
-    // Sits to the left of the global graph button.
-    & .graph-tags-toggle {
+    // The graph's own buttons sit to the left of the global graph button.
+    & .graph-controls {
       right: calc(24px + 0.3rem);
     }
   }
@@ -104,16 +143,21 @@
   position: relative;
 }
 
-// Added by the graph script inside each graph container, so it is redrawn with the graph.
-.graph-tags-toggle {
-  @extend %graph-button;
+// Added by the graph script inside each graph container, so they are redrawn with the graph: a row
+// of buttons in the top right corner.
+.graph-controls {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
 
-  & > svg {
-    display: block;
-    width: 100%;
-    height: 100%;
+  & > button {
+    @extend %graph-button;
+    position: relative;
   }
+}
 
+.graph-tags-toggle {
   // The slash through the tag only shows while tags are hidden.
   & .graph-tags-toggle-slash {
     display: none;

@@ -99,7 +99,11 @@
     "defaultOptions": {
       "localGraph": {
         "drag": true,
-        "zoom": true,
+        "zoom": false,
+        "maxZoomIn": 400,
+        "maxZoomOut": 25,
+        "homeButton": false,
+        "focusCurrent": false,
         "depth": 1,
         "scale": 1,
         "fontSize": 0.6,
@@ -134,7 +138,8 @@
           "lensLabelRadius": 160,
           "lensSmoothing": 0.7,
           "lensTransition": 400,
-          "lensSpread": 20,
+          "lensSpread": 0,
+          "scrollSpeed": 2,
           "nodeSpacing": 40,
           "lensEdgePan": 60,
           "hoverLinkSlack": 14,
@@ -150,12 +155,18 @@
           "linkDistance": 250,
           "hoverRestHold": 1000,
           "hoverFocusHold": 2000,
-          "hoverSettleFade": 1000
+          "hoverSettleFade": 1000,
+          "stopAfter": 10,
+          "stopEnergy": 0.001
         }
       },
       "globalGraph": {
         "drag": true,
         "zoom": true,
+        "maxZoomIn": 400,
+        "maxZoomOut": 25,
+        "homeButton": true,
+        "focusCurrent": true,
         "depth": -1,
         "scale": 1,
         "fontSize": 0.6,
@@ -190,7 +201,8 @@
           "lensLabelRadius": 160,
           "lensSmoothing": 0.7,
           "lensTransition": 400,
-          "lensSpread": 20,
+          "lensSpread": 0,
+          "scrollSpeed": 2,
           "nodeSpacing": 40,
           "lensEdgePan": 60,
           "hoverLinkSlack": 14,
@@ -206,7 +218,9 @@
           "linkDistance": 250,
           "hoverRestHold": 1000,
           "hoverFocusHold": 2000,
-          "hoverSettleFade": 1000
+          "hoverSettleFade": 1000,
+          "stopAfter": 10,
+          "stopEnergy": 0.001
         }
       }
     },

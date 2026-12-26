@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import Graph, {
   cssLength,
   mergeGraphConfig,
+  resolveGraphOptions,
   sizeStyle,
   type D3Config,
 } from "../src/components/Graph";
@@ -44,6 +45,55 @@ describe("Graph Component", () => {
 
     expect(component.afterDOMLoaded).toBeDefined();
     expect(typeof component.afterDOMLoaded).toBe("string");
+  });
+});
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function findVNode(node: any, match: (props: any) => boolean): any {
+  if (!node || typeof node !== "object") return null;
+  if (node.props && match(node.props)) return node;
+  const children = node.props?.children;
+  for (const child of Array.isArray(children) ? children : [children]) {
+    const found = findVNode(child, match);
+    if (found) return found;
+  }
+  return null;
+}
+
+describe("Graph buttons and zoom", () => {
+  it("draws the global graph button as an expand icon with a tooltip", () => {
+    const component = Graph({});
+    const tree = component({ cfg: { locale: "en-US" } } as never);
+    const button = findVNode(tree, (p) => p.class === "global-graph-icon");
+    expect(button).toBeTruthy();
+    expect(button.type).toBe("button");
+    expect(button.props["data-tooltip"]).toBe("Open global graph");
+    expect(button.props["aria-label"]).toBe("Open global graph");
+    expect(findVNode(button, (p) => typeof p.points === "string")).toBeTruthy();
+  });
+
+  it("zooms, focuses the current page and has a home button on the global graph only", () => {
+    const { localGraph, globalGraph } = resolveGraphOptions();
+    expect(localGraph).toMatchObject({ zoom: false, homeButton: false, focusCurrent: false });
+    expect(globalGraph).toMatchObject({ zoom: true, homeButton: true, focusCurrent: true });
+    expect(globalGraph).toMatchObject({ maxZoomIn: 400, maxZoomOut: 25 });
+  });
+
+  it("leaves the touch spread off and stops the physics by default", () => {
+    const { globalGraph } = resolveGraphOptions();
+    expect(globalGraph.display.lensSpread).toBe(0);
+    expect(globalGraph.display.scrollSpeed).toBe(2);
+    expect(globalGraph.forces).toMatchObject({ stopAfter: 10, stopEnergy: 0.001 });
+  });
+
+  it("lets the site's options override the new ones", () => {
+    const { globalGraph } = resolveGraphOptions({
+      globalGraph: { zoom: false, maxZoomOut: 10, forces: { stopAfter: 0 } },
+    });
+    expect(globalGraph.zoom).toBe(false);
+    expect(globalGraph.maxZoomOut).toBe(10);
+    expect(globalGraph.forces.stopAfter).toBe(0);
+    expect(globalGraph.forces.stopEnergy).toBe(0.001);
   });
 });
 

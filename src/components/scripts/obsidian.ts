@@ -99,9 +99,16 @@ export interface GraphDisplayOptions {
    * node, spread round it in their own order on rings as close to it as the gap allows. As many
    * as fit go on rings a gap apart within the part of the lens that draws them in full; any left
    * over go on rings further out, out of sight until scrolled to, the gap apart wherever they are
-   * brought into the lens centre. 0 leaves them to the physics.
+   * brought into the lens centre. 0 (the default) leaves them to the physics, which then treats a
+   * highlighted node and its neighbours exactly as it does a hovered one on the focus lens.
    */
   lensSpread: number;
+  /**
+   * Scroll lens: how far the graph moves for each pixel a finger drags it (and how far a fling
+   * carries it), as a multiple of the finger's own movement at the lens centre. 1 keeps the
+   * graph under the finger there; higher scrolls faster. 0.1 to 10.
+   */
+  scrollSpeed: number;
   /**
    * The least room the graph gives each node on screen, in pixels: the side of the square each
    * node would have if the graph's area were shared out evenly. The physics spaces nodes alike in
@@ -173,8 +180,29 @@ export interface GraphForceOptions {
    * to a stop over `hoverSettleFade`. A drag restarts the clock each time the node moves.
    */
   hoverFocusHold: number;
-  /** Milliseconds over which hover settling eases the motion down to nothing. 0 stops at once. */
+  /**
+   * Milliseconds over which hover settling, and `stopAfter` and `stopEnergy`, ease the motion down
+   * to nothing. 0 stops at once.
+   */
   hoverSettleFade: number;
+  /**
+   * Seconds the physics runs for before it is brought to a stop (over `hoverSettleFade`, ending
+   * at this time), counted from whatever last set it going: the graph loading, a hover beginning
+   * or ending, a drag moving a node, nodes being revealed, the lens pulling links in. The hovered
+   * neighbourhood and the rest of the graph each stop by then at the latest. 0 never stops it
+   * this way.
+   */
+  stopAfter: number;
+  /**
+   * Percent of its peak energy at which the physics is brought to a stop (over
+   * `hoverSettleFade`): once the nodes' kinetic energy (the sum of their squared speeds) has
+   * fallen below this share of the most it has had since whatever last set the physics going
+   * (see `stopAfter`). The hovered neighbourhood and the rest of the graph are measured and
+   * stopped separately. Energy goes as speed squared, so 0.01 is a hundredth of the peak speed;
+   * the first layout starts with a burst, so values much above 0.001 stop it before it has
+   * unfolded. 0 never stops it this way.
+   */
+  stopEnergy: number;
 }
 
 export const defaultDisplayOptions: GraphDisplayOptions = {
@@ -200,7 +228,8 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
   lensLabelRadius: 160,
   lensSmoothing: 0.7,
   lensTransition: 400,
-  lensSpread: 20,
+  lensSpread: 0,
+  scrollSpeed: 2,
   nodeSpacing: 40,
   lensEdgePan: 60,
   hoverLinkSlack: 14,
@@ -218,6 +247,8 @@ export const defaultForceOptions: GraphForceOptions = {
   hoverRestHold: 1000,
   hoverFocusHold: 2000,
   hoverSettleFade: 1000,
+  stopAfter: 10,
+  stopEnergy: 0.001,
 };
 
 /**
