@@ -833,8 +833,8 @@ export function ringForce(strength = 0.1): RingForce {
  * `simulation.settle(focus, rest)` damps the hovered neighbourhood and the rest separately (see
  * `settleForce`), so each can be brought to a stop on its own schedule.
  *
- * `simulation.focusBounds(box)` keeps the hovered neighbourhood inside a world-space box (see
- * `boundsForce`), and `simulation.focusOutOfBounds(tolerance)` says whether any of it is outside.
+ * `simulation.focusBounds(box, ids)` keeps the nodes in `ids` inside a world-space box (see
+ * `boundsForce`), and `simulation.focusOutOfBounds(tolerance)` says whether any of them is outside.
  *
  * `simulation.focusRing(hub, slots, radii)` spreads the hovered node's neighbours evenly round it
  * (see `ringForce`), and `simulation.focusOffRing(tolerance)` says whether any is out of place.
@@ -865,7 +865,6 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   const ring = ringForce();
   const bounds = boundsForce();
   const hold = freezeForce();
-  let box: Box | null = null;
   // The IDs the forces are currently split around (empty: not split).
   let split = new Set<string>();
   // The IDs the caller asked to hold still (see `freeze`).
@@ -921,7 +920,6 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     centre.setFocus(focus, null);
     // A new split starts with both groups moving freely.
     settle.setFactors(focus, 1, 1);
-    bounds.setBounds(focus, box);
     const next = apart ? focusIds : new Set<string>();
     // Rebuilding re-initialises every pairwise force, so skip it when the split is unchanged
     // (e.g. a press or release that doesn't change what is hovered), unless nodes are held
@@ -945,9 +943,8 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   simulation.settle = (focusFactor: number, restFactor: number) => {
     settle.setFactors(focus, focusFactor, restFactor);
   };
-  simulation.focusBounds = (next: Box | null) => {
-    box = next;
-    bounds.setBounds(focus, box);
+  simulation.focusBounds = (next: Box | null, ids: Set<string> = new Set()) => {
+    bounds.setBounds(ids, next);
   };
   simulation.focusOutOfBounds = (tolerance = 0) => bounds.outside(tolerance);
   simulation.focusRing = (

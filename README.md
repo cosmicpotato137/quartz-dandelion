@@ -161,7 +161,7 @@ interface D3Config {
     scrollSpeed: number;
     /** Least room in pixels the graph gives each node; a graph that would be tighter is drawn bigger than the canvas (0 = always fit) */
     nodeSpacing: number;
-    /** Focus lens, graph bigger than the canvas: pixels from an edge at which the mouse moves the view that way (0 = off) */
+    /** Focus lens, graph reaching past the canvas: pixels from an edge at which the mouse moves the view that way (0 = off) */
     lensEdgePan: number;
     /** Pixels the pointer may stray from a hovered node's links and keep the hover (0 = node only) */
     hoverLinkSlack: number;
@@ -286,9 +286,10 @@ hovered group after about three, and nothing is recomputed until the hover chang
 the mouse: as the mouse moves, the highlighted nodes move the same distance the other way, so a neighbour comes to meet
 a mouse heading for it. Moving towards the middle of the canvas shifts them less than moving away from it: near the
 middle the two are about the same, and the difference grows towards the edges, where moving inwards leaves them where
-they are, so they are never pushed out against the edge. With the `focus` lens, the hovered node's neighbours are also kept where the
-lens draws them at least their plain size: hover a node near the edge and its neighbours swing round to the open side
-instead of being squeezed against the rim and fading out. A hovered node keeps the hover while the pointer is on it, even if a neighbour drifts
+they are, so they are never pushed out against the edge. The neighbours aren't kept on screen: a busy node's
+neighbours settle where the physics puts them, some of them out of sight, rather than bunching up inside the canvas.
+With a mouse, follow a link towards the edge and rest there to move the view to them (`lensEdgePan`), or leave the
+node and the whole graph is fitted back in. A hovered node keeps the hover while the pointer is on it, even if a neighbour drifts
 underneath, and also while the pointer stays within `hoverLinkSlack` pixels of one of its highlighted links. That lets you travel down a link: reaching the neighbour at the other end hovers it instead,
 which highlights its own neighbourhood and runs the physics again. Other nodes on the way can't take the hover. Moving
 off every highlighted link ends the hover, which releases the pin and joins the groups back into one layout.
@@ -297,8 +298,9 @@ off every highlighted link ends the hover, which releases the pin and joins the 
   towards it and those nearest the mouse grow, more the closer it gets. Once it's inside, the lens follows the pointer:
   the nodes under it grow and spread apart while the rest compress towards the edges. Crossing the edge crossfades
   between the two over `lensTransition` milliseconds. Nodes can still be dragged with a mouse. On a graph bigger than
-  the canvas (see below), resting the mouse within `lensEdgePan` pixels of an edge moves the view that way, faster the
-  nearer the edge, until the graph's own edge comes into view; it moves while a node is hovered or dragged too.
+  the canvas (see below), or while a hovered node's neighbours lie out of sight, resting the mouse within `lensEdgePan`
+  pixels of an edge moves the view that way, faster the nearer the edge, until the graph's own edge comes into view; it
+  moves while a node is hovered or dragged too.
 - **`scroll`** (default on touch screens) - the `focus` lens with the mouse resting in the middle of the canvas for
   good: the same fitted graph and the same magnification, centred on the middle of the graph. Touch and drag scrolls
   the graph underneath the lens, with momentum, so nodes slide into the lens and grow, then out of it again; the graph
@@ -319,9 +321,8 @@ off every highlighted link ends the hover, which releases the pin and joins the 
     you scroll.
 
   A highlighted (selected or centre-hovered) node is simulated exactly as a hovered node is with a mouse: pinned, its
-  neighbourhood gathering round it apart from the rest of the graph, and the scale held while it lasts. Its neighbours
-  aren't kept on screen: a busy node's neighbours settle where the physics puts them, some of them out of sight until
-  you scroll to them, rather than bunching up inside a small screen. With `lensSpread` above 0, its neighbours are instead spread out round it, with at least
+  neighbourhood gathering round it apart from the rest of the graph, and the scale held while it lasts. As with a
+  mouse, its neighbours aren't kept on screen: some may lie out of sight until you scroll to them. With `lensSpread` above 0, its neighbours are instead spread out round it, with at least
   that many pixels between them, so a busy node's links can each be followed and its neighbours tapped. They go on
   rings as close round the node as that gap allows, as many as fit inside the part of the lens that draws them in
   full; any left over go on rings further out, out of sight until you scroll towards them, spaced so they stand apart
@@ -393,7 +394,7 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | `lensSmoothing`      | `0.7`    | How gently the `focus` lens follows the mouse and fades in and out, and how gently a selecting tap on the `scroll` lens (`tapAction: "select"`) brings a node to the centre: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                                                                                                |
 | `lensTransition`     | `400`    | `focus` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                                                                                                                                                                                                                            |
 | `nodeSpacing`        | `40`     | The least room the graph gives each node, in pixels: the side of the square each node would get if the graph's area were shared out evenly. A graph that would be drawn tighter is drawn bigger than the canvas, and the view shows part of it (see Big graphs). Raise it to spread big graphs out more, lower it to fit more of them in; 0 always fits the whole graph in the canvas, as before. Graphs drawn through the scripting API overflow the same way.                                                                                                         |
-| `lensEdgePan`        | `60`     | `focus` only, on a graph bigger than the canvas. How close to an edge, in pixels, the mouse has to come for the view to move that way. It moves faster the nearer the edge, up to 0.8 of the canvas's shorter side a second, and stops once the graph's edge is in view. 0 never moves the view.                                                                                                                                                                                                                                                                        |
+| `lensEdgePan`        | `60`     | `focus` only, on a graph bigger than the canvas or while a hovered node's neighbours lie out of sight. How close to an edge, in pixels, the mouse has to come for the view to move that way. It moves faster the nearer the edge, up to 0.8 of the canvas's shorter side a second, and stops once the graph's edge is in view. 0 never moves the view.                                                                                                                                                                                                                  |
 | `scrollSpeed`        | `2`      | `scroll` only. How far the graph moves for each pixel a finger drags it, at the centre of the lens, and how far a fling carries it, as a multiple of the finger's own movement, 0.1 to 10. 1 keeps the graph under the finger at the centre.                                                                                                                                                                                                                                                                                                                            |
 | `lensSpread`         | `0`      | `scroll` only. The least gap, in pixels on screen, between the neighbours of the highlighted node, spread out round it in the order they already sit. They go on rings the same gap apart, the first as close as that allows but clear of the node, as many as fit no further out than where the lens still draws nodes in full (see `lensHideScale`). Any left over go on rings further out, out of sight until scrolled to, the same gap apart wherever they are brought into the centre of the lens. 0 leaves the neighbours to the physics, as on the `focus` lens. |
 
@@ -660,7 +661,9 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     // Always show a node's label, even outside lensLabelRadius, except while another node's neighbourhood is
     // highlighted and this node isn't in it.
     graph.pinLabel("intro/hi", true);
-    graph.reveal(["about", "notes"], { about: "intro/hi" }); // fade nodes in, each budding off its parent
+    // Fade nodes in, each budding off its parent. While a node is hovered, those revealed are kept where the lens draws
+    // them at least their plain size, unlike its other neighbours, which may lie out of sight.
+    graph.reveal(["about", "notes"], { about: "intro/hi" });
     graph.reveal(["next"], "intro/hi", { fade: 250, pop: true }); // pop in: grow past full size, flung out
     graph.reveal(["more"], "intro/hi", { pop: true, centre: true }); // pop in at the middle of the canvas
     // Lay nodes out unseen first, on a copy of the physics, while the graph on screen goes on as it was. Then they come

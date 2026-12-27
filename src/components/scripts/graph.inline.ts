@@ -68,11 +68,11 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
   var PULL_ALPHA = 0.1;
   // Hover pulls the hovered node's links in this much harder than merely passing close to a node.
   var HOVER_PULL_FACTOR = 1.8;
-  // While a node is hovered, its neighbours are kept where the focus lens draws them at least this
-  // many times their plain size, so none is squeezed against the edge and hidden.
+  // While a node is hovered, nodes revealed during the hover are kept where the lens draws them at
+  // least this many times their plain size, so none is squeezed against the edge and hidden.
   var KEEP_SCALE = 1;
-  // Pixels (in layout space) a kept neighbour may stray before the frozen physics is woken to
-  // bring it back.
+  // Pixels (in layout space) a kept node may stray before the frozen physics is woken to bring it
+  // back.
   var KEEP_TOLERANCE = 0.5;
   // Pixels (in layout space) a dragged node must move in a frame to wake the physics again.
   var DRAG_WAKE_PIXELS = 0.5;
@@ -619,8 +619,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       };
       // Fraction of the way the lens moves towards its target each frame (at 60 fps).
       var lensEase = 1 - displayNumber("lensSmoothing", 0, 0.95);
-      // Focus lens: the hovered neighbourhood is kept within this fraction of the way from the
-      // lens centre to the canvas margin (see keepBox). Follows `magnification`.
+      // Nodes revealed during a hover are kept within this fraction of the way from the lens centre
+      // to the canvas margin (see keepBox). Follows `magnification`.
       var keepFraction = focusKeepFraction(magnification, KEEP_SCALE);
       // Labels are drawn only while the mouse is over the canvas or a pointer is down on it, fading
       // over `lensTransition` ms. A screen that can't hover (touch only) has no mouse to wait for,
@@ -896,21 +896,25 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       /**
        * Focus lens: one coordinate of the world point to centre the view on at layout scale `k`,
        * asked for at `c`, with the graph running from `lo` to `hi` on that axis and the canvas
-       * `size` pixels across. A graph that fits on that axis is centred; otherwise the view goes
-       * no further than shows its edge just inside the inset box.
+       * `size` pixels across. A graph that fits on that axis is centred (`loose`: the view goes
+       * no further than still shows all of it); otherwise the view goes no further than shows its
+       * edge just inside the inset box.
        */
-      function clampView(c, lo, hi, size, k) {
+      function clampView(c, lo, hi, size, k, loose) {
         var half = Math.max(size / 2 - lensInset - fitPad(k), 1) / k;
-        if (hi - lo <= 2 * half) return (lo + hi) / 2;
+        if (hi - lo <= 2 * half) return loose ? clamp(c, hi - half, lo + half) : (lo + hi) / 2;
         return clamp(c, lo + half, hi - half);
       }
 
-      /** Focus lens: the world point to centre the view on at layout scale `k`, for bounds `b`. */
-      function viewCentreFor(b, k) {
+      /**
+       * Focus lens: the world point to centre the view on at layout scale `k`, for bounds `b`
+       * (`loose`: see clampView).
+       */
+      function viewCentreFor(b, k, loose) {
         if (!viewCentre) return [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2];
         return [
-          clampView(viewCentre[0], b.minX, b.maxX, width, k),
-          clampView(viewCentre[1], b.minY, b.maxY, height, k),
+          clampView(viewCentre[0], b.minX, b.maxX, width, k, loose),
+          clampView(viewCentre[1], b.minY, b.maxY, height, k, loose),
         ];
       }
 
@@ -1025,24 +1029,38 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       }
 
       /**
-       * Focus lens: moves the view over a graph bigger than the canvas towards a mouse resting
-       * within `lensEdgePan` pixels of an edge, faster the nearer the edge, for `dt` milliseconds,
-       * as far as the graph goes. True if the view centre moved.
+       * Whether the graph reaches past the view: it is bigger than the canvas, or, while the view
+       * is `held` (see stepView), part of it has spread out of sight.
        */
-      function edgePan(dt) {
-        if (!(lensEdgePan > 0) || !overflowing || !mousePoint || !mouseOver || lensOutside) {
-          return false;
-        }
+      function viewOverflows(held) {
+        if (overflowing) return true;
+        if (!held || !(fit.k > 0)) return false;
+        var b = graphBounds();
+        if (!isFinite(b.minX)) return false;
+        var c = fitCentre();
+        var pad = fitPad(fit.k);
+        var hx = Math.max(width / 2 - lensInset - pad, 1) / fit.k;
+        var hy = Math.max(height / 2 - lensInset - pad, 1) / fit.k;
+        return b.minX < c[0] - hx || b.maxX > c[0] + hx || b.minY < c[1] - hy || b.maxY > c[1] + hy;
+      }
+
+      /**
+       * Focus lens: moves the view over a graph reaching past the canvas (see viewOverflows)
+       * towards a mouse resting within `lensEdgePan` pixels of an edge, faster the nearer the
+       * edge, for `dt` milliseconds, as far as the graph goes. True if the view centre moved.
+       */
+      function edgePan(dt, held) {
+        if (!(lensEdgePan > 0) || !mousePoint || !mouseOver || lensOutside) return false;
         var zone = Math.min(lensEdgePan, Math.min(width, height) / 3);
         var ux = edgeAxis(mousePoint[0], width, zone);
         var uy = edgeAxis(mousePoint[1], height, zone);
-        if (ux === 0 && uy === 0) return false;
+        if ((ux === 0 && uy === 0) || !viewOverflows(held)) return false;
         var step = (EDGE_PAN_SPEED * Math.min(width, height) * dt) / 1000 / Math.max(fit.k, 1e-9);
         var from = viewCentre || fitCentre();
         var b = graphBounds();
         var next = [
-          clampView(from[0] + ux * step, b.minX, b.maxX, width, fit.k),
-          clampView(from[1] + uy * step, b.minY, b.maxY, height, fit.k),
+          clampView(from[0] + ux * step, b.minX, b.maxX, width, fit.k, held),
+          clampView(from[1] + uy * step, b.minY, b.maxY, height, fit.k, held),
         ];
         viewCentre = next;
         var moved = Math.abs(next[0] - from[0]) + Math.abs(next[1] - from[1]) > 1e-9;
@@ -1109,15 +1127,16 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           var f = scrollFocus || defaultScrollFocus();
           if (setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1])) moved = true;
         } else {
-          // The mouse resting near an edge moves the view over a graph bigger than the canvas,
-          // even while hovering or dragging (a dragged node goes along, as it is held under the
-          // pointer). The view follows it exactly, so it never lags behind the mouse.
-          var panned = edgePan(dt);
-          if (viewFollow && placed(viewFollow)) viewCentre = [viewFollow.x, viewFollow.y];
           // Hold the fit's scale while dragging or hovering, so focus forces don't zoom the node
           // back out. Not while a director has the lens act as if the mouse were outside the
           // canvas, where nothing would be hovered to hold it: the whole graph stays fitted.
           var held = dragged || (physicsHovered() && !lensOutside);
+          // The mouse resting near an edge moves the view over a graph bigger than the canvas, or
+          // to neighbours out of sight while held, even while hovering or dragging (a dragged node
+          // goes along, as it is held under the pointer). The view follows it exactly, so it never
+          // lags behind the mouse.
+          var panned = edgePan(dt, held);
+          if (viewFollow && placed(viewFollow)) viewCentre = [viewFollow.x, viewFollow.y];
           var target = targetFit();
           var kf = held ? fitBase : lerp(fitBase, target.base, ease);
           fitBase = kf;
@@ -1129,7 +1148,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           } else if (viewCentre) {
             // Exactly where the mouse moved or zoomed it, so neither lags; otherwise eased, as
             // the graph's bounds change under it.
-            var vc = viewCentreFor(graphBounds(), k);
+            var vc = viewCentreFor(graphBounds(), k, held);
             var vx = width / 2 - k * vc[0];
             var vy = height / 2 - k * vc[1];
             var exact = held || panned || zoomAnchor;
@@ -1297,6 +1316,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
 
       // What syncPhysics last simulated as hovered (see physicsHovered).
       var syncedHover = null;
+      // IDs of nodes revealed during the current hover (see updateKeepBox).
+      var revealedInHover = new Set();
 
       // Hands the physics what it simulates as hovered, once that has changed without a hover
       // changing: the group gathers round where its node is now, and settles from now.
@@ -1392,6 +1413,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // `hoveredNodeId` or `focusPoint`.
       function syncPhysics() {
         var hovered = physicsHovered();
+        if (hovered !== syncedHover) revealedInHover.clear();
         syncedHover = hovered;
         var pin = dragged || (hovered ? hovered.sim : null);
         if (pinned && pinned !== pin) {
@@ -1954,23 +1976,26 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         fadeHiddenLabels: lensMode === "scroll" && lensSpread > 0,
       };
 
-      // Keeps the hovered neighbourhood where the lens draws it at least its plain size (keepBox
-      // around the lens centre, in world space), so hovering a node near the edge swings its
-      // neighbours round to the open side instead of squeezing them against the rim. Only on the
-      // focus lens: on the scroll lens neighbours may lie out of sight, as a finger can scroll to
-      // them, rather than bunch up inside a small screen.
+      // Keeps the nodes revealed during the current hover (a page budding off the hovered one)
+      // where the lens draws them at least their plain size (keepBox around the lens centre, in
+      // world space), so one budding off a node near the edge swings round to the open side
+      // instead of landing out of sight or squeezed against the rim. The hovered node's other
+      // neighbours may lie out of sight, rather than bunch up inside the canvas.
       function updateKeepBox() {
-        if (lensMode === "scroll" || !physicsHovered() || !(fit.k > 0)) {
+        if (revealedInHover.size === 0 || !physicsHovered() || !(fit.k > 0)) {
           simulation.focusBounds(null);
           return;
         }
         var b = keepBox(lens, keepFraction);
-        simulation.focusBounds([
-          (b[0] - fit.x) / fit.k,
-          (b[1] - fit.y) / fit.k,
-          (b[2] - fit.x) / fit.k,
-          (b[3] - fit.y) / fit.k,
-        ]);
+        simulation.focusBounds(
+          [
+            (b[0] - fit.x) / fit.k,
+            (b[1] - fit.y) / fit.k,
+            (b[2] - fit.x) / fit.k,
+            (b[3] - fit.y) / fit.k,
+          ],
+          revealedInHover,
+        );
       }
 
       // Scroll lens: a point `d` layout pixels from the centre along the canvas's shorter side,
@@ -2314,6 +2339,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             inPlay.add(id);
             // It moves wherever it is until the physics has cooled (see updateSimWindow).
             settling.add(id);
+            revealedInHover.add(id);
             var rn = renderById.get(id);
             rn.revealMs = Math.max(0, numberOr(request.fade, revealFade));
             rn.revealPop = pop;
@@ -3019,8 +3045,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             ? focusMotion
             : Math.min(settleFactor(elapsed, restHold, settleFade), restRun);
           simulation.settle(focusMotion, restMotion);
-          // Settled, but still stepped while a neighbour is out of view or out of its place in
-          // the spread, so it is brought there.
+          // Settled, but still stepped while a revealed node is out of view or a neighbour out of
+          // its place in the spread, so it is brought there.
           var tolerance = KEEP_TOLERANCE / Math.max(fit.k, 1e-9);
           still =
             focusMotion === 0 &&
