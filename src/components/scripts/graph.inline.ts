@@ -814,6 +814,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var pullWeightMap = new Map();
       // Set whenever nodes or the lens may have moved, so the pull weights need recomputing.
       var pullStale = true;
+      // Set when something other than the physics' own motion has moved the lens, the view or the
+      // hovered group since the pull was last worked out: only then does a change in the pull wake
+      // the physics (see updateLinkPull).
+      var pullStirred = true;
       var fit = { k: 1, x: width / 2, y: height / 2 };
       var firstFrame = true;
       // Scroll lens: the world point at the centre. Null follows the middle of the graph, as the
@@ -1088,9 +1092,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             if (spread) respread();
           }
           moved = true;
+          pullStirred = true;
         }
         var zoomed = stepZoom(dt);
-        if (zoomed) moved = true;
+        if (zoomed) {
+          moved = true;
+          pullStirred = true;
+        }
         if (firstFrame) {
           if (lensMode === "focus" && viewFollow && placed(viewFollow)) {
             viewCentre = [viewFollow.x, viewFollow.y];
@@ -1099,6 +1107,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           fit = { k: first.k, x: first.x, y: first.y };
           fitBase = first.base;
           moved = true;
+          pullStirred = true;
         } else if (lensMode === "scroll") {
           // A selecting tap eases its target to the centre, and keeps a node there while the
           // physics moves it; the next touch lets go.
@@ -1108,10 +1117,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             var fx = lerp(from[0], to[0], e);
             var fy = lerp(from[1], to[1], e);
             scrollFocus = [fx, fy];
+            // Easing there is the tap's doing; keeping a node there once reached, the physics'.
+            if (!panTarget.reached) pullStirred = true;
             if (Math.hypot(to[0] - fx, to[1] - fy) * fit.k * magnification < 0.5) {
               // Reached: a node is followed until the next touch.
               scrollFocus = panTarget.release ? null : to;
               if (!panTarget.hold) panTarget = null;
+              else panTarget.reached = true;
             }
           }
           // The scale follows the fit, but not while a node is highlighted, as on the focus lens,
@@ -1123,7 +1135,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           fitBase = kb;
           var ks = zoomedScale(kb);
           // Zooming round a point (the fingers pinching) moves the focus to keep it there.
-          if (zoomAnchor) scrollFocus = clampFocus(anchoredCentre(ks));
+          if (zoomAnchor) {
+            scrollFocus = clampFocus(anchoredCentre(ks));
+            pullStirred = true;
+          }
           var f = scrollFocus || defaultScrollFocus();
           if (setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1])) moved = true;
         } else {
@@ -1145,6 +1160,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           var k = zoomedScale(kf);
           // Zooming round the mouse moves the view to keep the point under it there.
           if (zoomAnchor) viewCentre = anchoredCentre(k);
+          if (panned || zoomAnchor) pullStirred = true;
           if (held && !panned && !zoomed && !zoomAnchor && !following) {
             // Held where it is.
           } else if (viewCentre) {
@@ -1181,6 +1197,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             pm !== lens.magnification
           ) {
             moved = true;
+            pullStirred = true;
           }
           lens.cx = lx;
           lens.cy = ly;
@@ -1242,6 +1259,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         var perPixel = scrollSpeed / (fit.k * magnification);
         var next = [scrollFocus[0] - dx * perPixel, scrollFocus[1] - dy * perPixel];
         scrollFocus = clampFocus(next);
+        pullStirred = true;
         if (scrollFocus[0] !== next[0]) velocity[0] = 0;
         if (scrollFocus[1] !== next[1]) velocity[1] = 0;
       }
@@ -1554,6 +1572,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           simulation.focusCentre(focusPoint);
         }
         pullStale = true;
+        pullStirred = true;
         invalidate();
       }
 
@@ -2118,12 +2137,15 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         if (spread) simulation.focusRing(spread.hub, spread.slots, spread.world);
         else simulation.focusRing(null, null, []);
         pullStale = true;
+        pullStirred = true;
       }
 
       // Reads the nodes' `screen` positions, so run it after they are projected.
       function updateLinkPull() {
         if (!pullStale) return;
         pullStale = false;
+        var stirred = pullStirred;
+        pullStirred = false;
         // While hovering, only the hovered node's links are pulled in, and harder.
         var amount = physicsHovered() ? hoverLinkPull : linkPull * (lens.mix ? lens.mix.amount : 1);
         // A spread sets the hovered node's links to its rings' radii instead.
@@ -2168,8 +2190,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           return restLengths[index];
         });
         // Wake the physics just enough for the springs to follow. Repulsion, centering and
-        // collision then rebalance the layout around the new lengths.
-        warm(PULL_ALPHA);
+        // collision then rebalance the layout around the new lengths. Not when only the physics
+        // moved nodes into or out of the pull: the run it is in carries the new lengths, without
+        // being woken, so it cools and stops as it would without the lens. Waking it there would
+        // feed back on itself, every step pulling links in and so waking it again, restarting
+        // stopAfter's clock each time and keeping the graph moving for ever.
+        if (stirred) warm(PULL_ALPHA);
       }
 
       // --- Directing: revealing nodes, a node following the mouse, pinned labels. ---
@@ -2664,6 +2690,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         n.fy = n.y;
         if (!followMoved) return;
         pullStale = true;
+        pullStirred = true;
         invalidate();
         // Its neighbours in play are pulled along by their links.
         for (var i = 0; i < renderLinks.length; i++) {
