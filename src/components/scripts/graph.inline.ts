@@ -1288,8 +1288,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var centreHover = false;
       // Whether the hovered node was set by a director's focus, which holds it, whatever is under
       // the resting mouse or the lens centre (and on the scroll lens, at the centre). A touch
-      // lets go of it. So does the mouse, on the focus lens, only once it moves onto the node or a
-      // neighbour (handing the hover to the one under it) or presses on another node.
+      // lets go of it. So does the mouse, on the focus lens, once it moves onto the node or a
+      // neighbour (handing the hover to the one under it) or presses anywhere (a press off the
+      // highlighted nodes clearing the highlight).
       var heldFocus = false;
       // The node syncPhysics last pinned.
       var pinned = null;
@@ -1633,9 +1634,15 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         mousePoint = p;
         if (event.pointerType !== "touch") mouseOver = true;
         var hit = pickNode(p);
-        // A mouse pressing on empty space keeps a director's focus on the focus lens.
-        var keepHeld = heldFocus && lensMode === "focus" && event.pointerType !== "touch" && !hit;
-        if (!keepHeld) releaseFocus();
+        // Focus lens, mouse: while a node is highlighted, a press anywhere but on a highlighted
+        // node (empty space, or a node that isn't highlighted) only clears the highlight. It
+        // neither highlights, drags nor opens the node under it.
+        var clearsOnly =
+          lensMode === "focus" &&
+          event.pointerType !== "touch" &&
+          hoveredNodeId !== null &&
+          !(hit && activeIds.has(hit.sim.id));
+        releaseFocus();
         pointer = {
           id: event.pointerId,
           start: p,
@@ -1645,6 +1652,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           moved: false,
           // Scroll lens: whether this touch stops the graph gliding after a fling, and so is no tap.
           stopsFling: lensMode === "scroll" && Math.hypot(velocity[0], velocity[1]) > FLING_STOP,
+          clearsOnly: clearsOnly,
         };
         velocity = [0, 0];
         if (canvas.setPointerCapture) {
@@ -1660,13 +1668,17 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             insideTarget = 1;
             pullTarget = edgePull;
           }
-          if (hit && enableDrag && event.pointerType === "mouse") {
-            dragged = hit.sim;
-            syncPhysics();
-            warm(0.3);
+          if (clearsOnly) {
+            updateHoverInfo(null);
+          } else {
+            if (hit && enableDrag && event.pointerType === "mouse") {
+              dragged = hit.sim;
+              syncPhysics();
+              warm(0.3);
+            }
+            // With hover off, a press highlights nothing, unless it starts dragging the node.
+            if (enableHover || dragged) updateHoverInfo(hit ? hit.sim.id : null);
           }
-          // With hover off, a press highlights nothing, unless it starts dragging the node.
-          if ((enableHover || dragged) && !keepHeld) updateHoverInfo(hit ? hit.sim.id : null);
         } else {
           // Scroll lens: a touch lets go of where a tap was taking the view, and (with hover on,
           // unless taps select) wakes the hover at the centre.
@@ -1746,7 +1758,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         wake();
         var p = localPoint(event);
         var tap =
-          !pointer.moved && !pointer.stopsFling && event.timeStamp - pointer.startTime < 500;
+          !pointer.moved &&
+          !pointer.stopsFling &&
+          !pointer.clearsOnly &&
+          event.timeStamp - pointer.startTime < 500;
         // A pause before letting go cancels the fling.
         if (event.timeStamp - pointer.lastTime > 80) velocity = [0, 0];
         // Letting go of a dragged node hands it back to the physics. Anything else leaves the
