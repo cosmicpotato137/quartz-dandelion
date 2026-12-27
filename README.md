@@ -319,8 +319,9 @@ off every highlighted link ends the hover, which releases the pin and joins the 
     you scroll.
 
   A highlighted (selected or centre-hovered) node is simulated exactly as a hovered node is with a mouse: pinned, its
-  neighbourhood gathering round it apart from the rest of the graph, kept where the lens draws it in full, and the
-  scale held while it lasts. With `lensSpread` above 0, its neighbours are instead spread out round it, with at least
+  neighbourhood gathering round it apart from the rest of the graph, and the scale held while it lasts. Its neighbours
+  aren't kept on screen: a busy node's neighbours settle where the physics puts them, some of them out of sight until
+  you scroll to them, rather than bunching up inside a small screen. With `lensSpread` above 0, its neighbours are instead spread out round it, with at least
   that many pixels between them, so a busy node's links can each be followed and its neighbours tapped. They go on
   rings as close round the node as that gap allows, as many as fit inside the part of the lens that draws them in
   full; any left over go on rings further out, out of sight until you scroll towards them, spaced so they stand apart
@@ -363,8 +364,9 @@ wheel scrolls the page as usual.
 
 The global graph opens on the current page: it is highlighted as if hovered (its neighbourhood lit, with
 `focusOnHover`, the rest dimmed), and the view centres on it as far as the graph allows. This is the same highlight
-quartz-graph-intro gives its last intro page at the end of its finale: the physics carries on as if nothing were
-highlighted, and with a mouse the highlight stays until the mouse moves onto the page or one of its neighbours (which
+quartz-graph-intro gives its last intro page at the end of its finale, and it is simulated as a hovered page is (pinned,
+its neighbourhood gathering round it apart from the rest), from the moment the graph's first layout has cooled. With a
+mouse the highlight stays until the mouse moves onto the page or one of its neighbours (which
 then takes the hover) or presses on another node; a touch lets go of it, and on a touch screen the page is also brought
 to the centre of the lens and followed there. The home button (a house, in the top right corner, beside the tag toggle)
 does the same at any time, and also zooms back to the size the graph was first drawn at. `focusCurrent` and
@@ -650,8 +652,8 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     graph.lensMode(); // "focus" (follows the mouse) or "scroll" (touch screens)
     // Clear a hover or tap selection; on touch screens, also ease back to the graph's centre.
     graph.unfocus();
-    // Highlight a node as a hover (or a tap selection) does; on touch screens, also bring it to the centre as a tap
-    // selection does. A touch lets go of it; a mouse only once it moves onto the node or a neighbour, or presses on
+    // Highlight a node, and simulate it, as a hover (or a tap selection) does; on touch screens, also bring it to the
+    // centre as a tap selection does. A touch lets go of it; a mouse only once it moves onto the node or a neighbour, or presses on
     // another node.
     // focus(null) clears it as unfocus() does.
     graph.focus("intro/hi");
