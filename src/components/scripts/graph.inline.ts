@@ -1136,22 +1136,24 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // goes along, as it is held under the pointer). The view follows it exactly, so it never
           // lags behind the mouse.
           var panned = edgePan(dt, held);
-          if (viewFollow && placed(viewFollow)) viewCentre = [viewFollow.x, viewFollow.y];
+          // A followed node (the home button's) moves the view even while its scale is held.
+          var following = !!viewFollow && placed(viewFollow);
+          if (following) viewCentre = [viewFollow.x, viewFollow.y];
           var target = targetFit();
           var kf = held ? fitBase : lerp(fitBase, target.base, ease);
           fitBase = kf;
           var k = zoomedScale(kf);
           // Zooming round the mouse moves the view to keep the point under it there.
           if (zoomAnchor) viewCentre = anchoredCentre(k);
-          if (held && !panned && !zoomed && !zoomAnchor) {
+          if (held && !panned && !zoomed && !zoomAnchor && !following) {
             // Held where it is.
           } else if (viewCentre) {
             // Exactly where the mouse moved or zoomed it, so neither lags; otherwise eased, as
-            // the graph's bounds change under it.
+            // the graph's bounds change under it or towards a followed node.
             var vc = viewCentreFor(graphBounds(), k, held);
             var vx = width / 2 - k * vc[0];
             var vy = height / 2 - k * vc[1];
-            var exact = held || panned || zoomAnchor;
+            var exact = (held && !following) || panned || zoomAnchor;
             if (
               exact ? setFit(k, vx, vy) : setFit(k, lerp(fit.x, vx, ease), lerp(fit.y, vy, ease))
             ) {
@@ -1897,14 +1899,22 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         if (lensMode !== "focus" || event.pointerType === "touch") return;
         if (pointer && event.pointerId === pointer.id) return;
         lastClient = [event.clientX, event.clientY];
+        overControls =
+          !!controls && event.target instanceof Node && controls.contains(event.target);
         aimLens();
       }
 
+      // Whether the mouse is over the graph's buttons (`.graph-controls`), which sit on the canvas.
+      var overControls = false;
+
       // Aims the focus lens at where the mouse last was on the page. Approaching from outside: a
       // pull that grows linearly. Inside: the full lens, with the pull held at its edge value so
-      // leaving again starts from there. While a director has the lens act as if the mouse were
-      // outside the canvas (see `lensOutside` in the handle), it only ever pulls, as strongly as
-      // the director says, measured from the director's box rather than the canvas.
+      // leaving again starts from there. Over the graph's buttons: the plain graph, as with the
+      // mouse away from it, so what a button brings into view (the home button's page) isn't
+      // squeezed against the rim of a lens at the button, or hidden there. While a director has
+      // the lens act as if the mouse were outside the canvas (see `lensOutside` in the handle), it
+      // only ever pulls, as strongly as the director says, measured from the director's box
+      // rather than the canvas.
       function aimLens() {
         if (!lastClient) return;
         var rect = canvas.getBoundingClientRect();
@@ -1925,6 +1935,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         var nextInside;
         if (lensOutside) {
           nextPull = 1 - lensOutside.pull * lensStrength(outside, lensReach);
+          nextInside = 0;
+        } else if (overControls) {
+          nextPull = 1;
           nextInside = 0;
         } else {
           nextPull = outside > 0 ? 1 - lensPull * lensStrength(outside, lensReach) : edgePull;
