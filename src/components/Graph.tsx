@@ -51,9 +51,9 @@ export interface D3Config {
   homeButton?: boolean;
   /**
    * Highlight the current page as soon as the graph is drawn, as the home button does: held as if
-   * it were hovered until the mouse moves onto it or one of its neighbours (or presses on another
-   * node), or the screen is touched, and on a touch screen also brought to the centre. Defaults to
-   * false for the local graph and true for the global graph.
+   * it were hovered until the mouse moves onto it or one of its neighbours (or clicks: off them,
+   * that clears the highlight), or the screen is touched, and on a touch screen also brought to
+   * the centre. Defaults to false for the local graph and true for the global graph.
    */
   focusCurrent?: boolean;
   depth: number;

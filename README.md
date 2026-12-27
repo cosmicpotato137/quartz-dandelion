@@ -368,7 +368,7 @@ The global graph opens on the current page: it is highlighted as if hovered (its
 quartz-graph-intro gives its last intro page at the end of its finale, and it is simulated as a hovered page is (pinned,
 its neighbourhood gathering round it apart from the rest), from the moment the graph's first layout has cooled. With a
 mouse the highlight stays until the mouse moves onto the page or one of its neighbours (which
-then takes the hover) or presses on another node; a touch lets go of it, and on a touch screen the page is also brought
+then takes the hover) or clicks (a click off them clears it); a touch lets go of it, and on a touch screen the page is also brought
 to the centre of the lens and followed there. The home button (a house, in the top right corner, beside the tag toggle)
 does the same at any time, and also zooms back to the size the graph was first drawn at. `focusCurrent` and
 `homeButton` turn each off (`false`), or on for the local graph.
@@ -654,8 +654,8 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     // Clear a hover or tap selection; on touch screens, also ease back to the graph's centre.
     graph.unfocus();
     // Highlight a node, and simulate it, as a hover (or a tap selection) does; on touch screens, also bring it to the
-    // centre as a tap selection does. A touch lets go of it; a mouse only once it moves onto the node or a neighbour, or presses on
-    // another node.
+    // centre as a tap selection does. A touch lets go of it; a mouse only once it moves onto the node or a neighbour, or presses
+    // (a press off them clears the highlight).
     // focus(null) clears it as unfocus() does.
     graph.focus("intro/hi");
     // Always show a node's label, even outside lensLabelRadius, except while another node's neighbourhood is

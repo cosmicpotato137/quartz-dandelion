@@ -212,13 +212,14 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       '<polyline points="9 22 9 12 15 12 15 22"/></svg>';
 
     // A button for the row in the graph's top right corner (`.graph-controls`), showing `label`
-    // as its tooltip (see graph.scss).
+    // as its tooltip (see graph.scss) and naming it by it.
     function graphButton(controls, className, icon, label, onClick) {
       var button = document.createElement("button");
       button.type = "button";
       button.className = className;
       button.innerHTML = icon;
       button.setAttribute("data-tooltip", label);
+      button.setAttribute("aria-label", label);
       button.addEventListener("click", onClick);
       controls.appendChild(button);
       return button;
@@ -238,14 +239,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       button.setAttribute("aria-pressed", hidden ? "true" : "false");
       // A toggle button keeps one label; aria-pressed says whether tags are currently hidden.
       button.setAttribute("aria-label", "Hide tags");
-    }
-
-    function addHomeButton(controls, goHome) {
-      var label = "Go to the current page";
-      graphButton(controls, "graph-home", homeIconSvg, label, goHome).setAttribute(
-        "aria-label",
-        label,
-      );
     }
 
     // The files the GraphExternalLinks emitter writes (see shared.ts), by slug: each fetched once,
@@ -549,11 +542,22 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         return function () {};
       }
       sceneOptions.organic = sceneOptions.organic && renderer.organicSupported;
+      // Its listener reaches this whole graph, so teardown takes it off (the button stays until
+      // the container is next redrawn).
+      var homeButton = null;
       if (showHomeButton || canToggleTags) {
         var controls = document.createElement("div");
         controls.className = "graph-controls";
         graph.appendChild(controls);
-        if (showHomeButton) addHomeButton(controls, goHome);
+        if (showHomeButton) {
+          homeButton = graphButton(
+            controls,
+            "graph-home",
+            homeIconSvg,
+            "Go to the current page",
+            goHome,
+          );
+        }
         if (canToggleTags) addTagToggle(controls, hideTags);
       }
 
@@ -845,8 +849,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var zoomTarget = 1;
       var zoomAnchor = null;
       var fitBase = 1;
-      // Two fingers pinching: their pointer IDs (`a` is the one that came down first), where each
-      // is on the canvas, how far apart they and how big the zoom were at the start, and the world
+      // Two fingers pinching, the first being `pointer`: the second's pointer ID and where it is on
+      // the canvas, how far apart the two and how big the zoom were at the start, and the world
       // point between them then, which stays between them.
       var pinch = null;
       // Focus lens: a node the view keeps centred on (see goHome), as far as the graph allows,
@@ -898,6 +902,14 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       }
 
       /**
+       * How far the inset box reaches from the view's centre along an axis of the canvas `size`
+       * pixels long, in world units at layout scale `k`.
+       */
+      function viewHalf(size, k) {
+        return Math.max(size / 2 - lensInset - fitPad(k), 1) / k;
+      }
+
+      /**
        * Focus lens: one coordinate of the world point to centre the view on at layout scale `k`,
        * asked for at `c`, with the graph running from `lo` to `hi` on that axis and the canvas
        * `size` pixels across. A graph that fits on that axis is centred (`loose`: the view goes
@@ -905,7 +917,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
        * edge just inside the inset box.
        */
       function clampView(c, lo, hi, size, k, loose) {
-        var half = Math.max(size / 2 - lensInset - fitPad(k), 1) / k;
+        var half = viewHalf(size, k);
         if (hi - lo <= 2 * half) return loose ? clamp(c, hi - half, lo + half) : (lo + hi) / 2;
         return clamp(c, lo + half, hi - half);
       }
@@ -942,10 +954,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         };
       }
 
-      // The fit for the nodes where they are now, zoomed: `k` is its scale, `base` the scale
-      // before the zoom. Sets `overflowing`.
-      function targetFit() {
-        var b = graphBounds();
+      // The fit for the nodes where they are now (their `bounds`, if already worked out), zoomed:
+      // `k` is its scale, `base` the scale before the zoom. Sets `overflowing`.
+      function targetFit(bounds) {
+        var b = bounds || graphBounds();
         if (stableFit) b = withHomeBox(b);
         if (!isFinite(b.minX)) {
           overflowing = false;
@@ -1033,35 +1045,32 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       }
 
       /**
-       * Whether the graph reaches past the view: it is bigger than the canvas, or, while the view
-       * is `held` (see stepView), part of it has spread out of sight.
+       * Whether the graph, with bounds `b`, reaches past the view: it is bigger than the canvas,
+       * or, while the view is `held` (see stepView), part of it has spread out of sight.
        */
-      function viewOverflows(held) {
+      function viewOverflows(held, b) {
         if (overflowing) return true;
-        if (!held || !(fit.k > 0)) return false;
-        var b = graphBounds();
-        if (!isFinite(b.minX)) return false;
+        if (!held || !(fit.k > 0) || !isFinite(b.minX)) return false;
         var c = fitCentre();
-        var pad = fitPad(fit.k);
-        var hx = Math.max(width / 2 - lensInset - pad, 1) / fit.k;
-        var hy = Math.max(height / 2 - lensInset - pad, 1) / fit.k;
+        var hx = viewHalf(width, fit.k);
+        var hy = viewHalf(height, fit.k);
         return b.minX < c[0] - hx || b.maxX > c[0] + hx || b.minY < c[1] - hy || b.maxY > c[1] + hy;
       }
 
       /**
-       * Focus lens: moves the view over a graph reaching past the canvas (see viewOverflows)
-       * towards a mouse resting within `lensEdgePan` pixels of an edge, faster the nearer the
-       * edge, for `dt` milliseconds, as far as the graph goes. True if the view centre moved.
+       * Focus lens: moves the view over a graph with bounds `b` reaching past the canvas (see
+       * viewOverflows) towards a mouse resting within `lensEdgePan` pixels of an edge, faster the
+       * nearer the edge, for `dt` milliseconds, as far as the graph goes. True if the view centre
+       * moved.
        */
-      function edgePan(dt, held) {
+      function edgePan(dt, held, b) {
         if (!(lensEdgePan > 0) || !mousePoint || !mouseOver || lensOutside) return false;
         var zone = Math.min(lensEdgePan, Math.min(width, height) / 3);
         var ux = edgeAxis(mousePoint[0], width, zone);
         var uy = edgeAxis(mousePoint[1], height, zone);
-        if ((ux === 0 && uy === 0) || !viewOverflows(held)) return false;
+        if ((ux === 0 && uy === 0) || !viewOverflows(held, b)) return false;
         var step = (EDGE_PAN_SPEED * Math.min(width, height) * dt) / 1000 / Math.max(fit.k, 1e-9);
         var from = viewCentre || fitCentre();
-        var b = graphBounds();
         var next = [
           clampView(from[0] + ux * step, b.minX, b.maxX, width, fit.k, held),
           clampView(from[1] + uy * step, b.minY, b.maxY, height, fit.k, held),
@@ -1071,6 +1080,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         // Moving the view by hand stops it following a node.
         if (moved) viewFollow = null;
         return moved;
+      }
+
+      /** Focus lens: centres the view on the node it follows (see goHome); true if there is one. */
+      function followView() {
+        if (!viewFollow || !placed(viewFollow)) return false;
+        viewCentre = [viewFollow.x, viewFollow.y];
+        return true;
       }
 
       /** Eases the fit and the lens towards their targets; true if anything moved. */
@@ -1100,11 +1116,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           pullStirred = true;
         }
         if (firstFrame) {
-          if (lensMode === "focus" && viewFollow && placed(viewFollow)) {
-            viewCentre = [viewFollow.x, viewFollow.y];
-          }
+          followView();
           var first = targetFit();
-          fit = { k: first.k, x: first.x, y: first.y };
+          setFit(first.k, first.x, first.y);
           fitBase = first.base;
           moved = true;
           pullStirred = true;
@@ -1135,10 +1149,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           fitBase = kb;
           var ks = zoomedScale(kb);
           // Zooming round a point (the fingers pinching) moves the focus to keep it there.
-          if (zoomAnchor) {
-            scrollFocus = clampFocus(anchoredCentre(ks));
-            pullStirred = true;
-          }
+          if (zoomAnchor) scrollFocus = clampFocus(anchoredCentre(ks));
           var f = scrollFocus || defaultScrollFocus();
           if (setFit(ks, width / 2 - ks * f[0], height / 2 - ks * f[1])) moved = true;
         } else {
@@ -1146,37 +1157,39 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // back out. Not while a director has the lens act as if the mouse were outside the
           // canvas, where nothing would be hovered to hold it: the whole graph stays fitted.
           var held = dragged || (physicsHovered() && !lensOutside);
+          // Nothing moves the nodes while the view steps, so their bounds hold for all of it.
+          var bounds = graphBounds();
           // The mouse resting near an edge moves the view over a graph bigger than the canvas, or
           // to neighbours out of sight while held, even while hovering or dragging (a dragged node
           // goes along, as it is held under the pointer). The view follows it exactly, so it never
           // lags behind the mouse.
-          var panned = edgePan(dt, held);
+          var panned = edgePan(dt, held, bounds);
+          if (panned) pullStirred = true;
           // A followed node (the home button's) moves the view even while its scale is held.
-          var following = !!viewFollow && placed(viewFollow);
-          if (following) viewCentre = [viewFollow.x, viewFollow.y];
-          var target = targetFit();
+          var following = followView();
+          var target = targetFit(bounds);
           var kf = held ? fitBase : lerp(fitBase, target.base, ease);
           fitBase = kf;
           var k = zoomedScale(kf);
           // Zooming round the mouse moves the view to keep the point under it there.
           if (zoomAnchor) viewCentre = anchoredCentre(k);
-          if (panned || zoomAnchor) pullStirred = true;
-          if (held && !panned && !zoomed && !zoomAnchor && !following) {
-            // Held where it is.
-          } else if (viewCentre) {
-            // Exactly where the mouse moved or zoomed it, so neither lags; otherwise eased, as
-            // the graph's bounds change under it or towards a followed node.
-            var vc = viewCentreFor(graphBounds(), k, held);
-            var vx = width / 2 - k * vc[0];
-            var vy = height / 2 - k * vc[1];
-            var exact = (held && !following) || panned || zoomAnchor;
-            if (
-              exact ? setFit(k, vx, vy) : setFit(k, lerp(fit.x, vx, ease), lerp(fit.y, vy, ease))
-            ) {
+          // Held, the view stays where it is unless moved, zoomed or following a node.
+          if (!held || panned || zoomed || zoomAnchor || following) {
+            if (viewCentre) {
+              // Exactly where the mouse moved or zoomed it, so neither lags; otherwise eased, as
+              // the graph's bounds change under it or towards a followed node.
+              var vc = viewCentreFor(bounds, k, held);
+              var vx = width / 2 - k * vc[0];
+              var vy = height / 2 - k * vc[1];
+              var exact = (held && !following) || panned || zoomAnchor;
+              if (
+                exact ? setFit(k, vx, vy) : setFit(k, lerp(fit.x, vx, ease), lerp(fit.y, vy, ease))
+              ) {
+                moved = true;
+              }
+            } else if (setFit(k, lerp(fit.x, target.x, ease), lerp(fit.y, target.y, ease))) {
               moved = true;
             }
-          } else if (setFit(k, lerp(fit.x, target.x, ease), lerp(fit.y, target.y, ease))) {
-            moved = true;
           }
         }
 
@@ -1311,8 +1324,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var hoverShown = 0;
       // Whether the hover highlight was still fading when the last frame was drawn.
       var highlightFading = false;
-      // When the current hover or drag began (performance.now() time): the physics settles from it.
-      var settleStart = 0;
       // Mouse hovering waits `hoverDelay` ms on a node before highlighting it (see hoverAt): the
       // node it is waiting on (null: none), since when, the timer that wakes the frame loop to
       // look again once the wait is up, and the node's sim node if the wait pinned it.
@@ -1374,8 +1385,11 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // A run of the physics: from whatever last set it going (the graph loading, a hover beginning
       // or ending, a drag moving a node, nodes coming into play, the physics being woken) until it
       // is brought to a stop `stopAfter` ms in, or once its energy has fallen below `stopEnergy` of
-      // its peak. When it began, the peak energy so far of the hovered neighbourhood [0] and of
-      // the rest [1], and when each fell below `stopEnergy` of it (Infinity: not yet).
+      // its peak. When it began (performance.now() time; a hover or drag also settles from then,
+      // see hoverRestHold and hoverFocusHold), the peak energy so far of the hovered neighbourhood
+      // [0] and of the rest [1], and when each fell below `stopEnergy` of it (Infinity: not yet).
+      // During a hover or drag the physics is kept warmer than any later waking raises it to, so
+      // only syncPhysics (the hover or drag changing) or a drag moving its node starts a new run.
       var runStart = performance.now();
       var runPeak = [0, 0];
       var runLow = [Infinity, Infinity];
@@ -1387,26 +1401,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
 
       // How much of its motion group `g` (0: the hovered neighbourhood, 1: the rest) keeps at time
       // `now`, as stopAfter and stopEnergy have it: all of it, easing down to none over
-      // `settleFade` ms, ending at `stopAfter` and starting as its energy falls low.
+      // `settleFade` ms, ending at `stopAfter` and starting as its energy falls low (until then
+      // `runLow` is Infinity, so all of it).
       function runFactor(g, now) {
-        var factor = 1;
-        if (stopAfter > 0) {
-          var fade = Math.min(settleFade, stopAfter);
-          var elapsed = now - runStart;
-          factor =
-            fade > 0
-              ? 1 - smoothstep(stopAfter - fade, stopAfter, elapsed)
-              : elapsed >= stopAfter
-                ? 0
-                : 1;
-        }
-        if (runLow[g] !== Infinity) {
-          factor = Math.min(
-            factor,
-            settleFade > 0 ? 1 - smoothstep(runLow[g], runLow[g] + settleFade, now) : 0,
-          );
-        }
-        return factor;
+        var fade = Math.min(settleFade, stopAfter);
+        var timed = stopAfter > 0 ? settleFactor(now - runStart, stopAfter - fade, fade) : 1;
+        return Math.min(timed, settleFactor(now - runLow[g], 0, settleFade));
       }
 
       // After a step of the physics: each group's energy, its peak, and whether it has fallen low.
@@ -1449,7 +1449,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         simulation.isolate(hovered || dragged ? activeIds : new Set(), !dragged);
         simulation.focusCentre(hovered || dragged ? focusPoint : null);
         simulation.alphaTarget(dragged ? 0.3 : hovered ? 0.18 : 0);
-        settleStart = performance.now();
         restartRun();
         // The neighbourhood that has to keep moving may have changed.
         simWindowStale = true;
@@ -1619,6 +1618,21 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         return hoverIdAt([lens.cx, lens.cy]);
       }
 
+      // Whether a press or tap on `hit` (null: empty space) is off the highlight: a node is
+      // highlighted, and `hit` is neither it nor one of its highlighted neighbours.
+      function offHighlight(hit) {
+        return hoveredNodeId !== null && !(hit && activeIds.has(hit.sim.id));
+      }
+
+      function capturePointer(id) {
+        if (!canvas.setPointerCapture) return;
+        try {
+          canvas.setPointerCapture(id);
+        } catch (_) {
+          // Synthetic pointers can't be captured.
+        }
+      }
+
       function onPointerDown(event) {
         if (pointer && event.pointerId !== pointer.id) {
           // A second finger starts a pinch.
@@ -1628,8 +1642,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         if (pointer || (event.pointerType === "mouse" && event.button !== 0)) return;
         // A pointer on the canvas moves the lens or the graph, even when nothing needs drawing yet.
         wake();
-        // The view stops following a node the moment the graph is touched or clicked.
-        viewFollow = null;
         var p = localPoint(event);
         mousePoint = p;
         if (event.pointerType !== "touch") mouseOver = true;
@@ -1637,11 +1649,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         // Focus lens, mouse: while a node is highlighted, a press anywhere but on a highlighted
         // node (empty space, or a node that isn't highlighted) only clears the highlight. It
         // neither highlights, drags nor opens the node under it.
-        var clearsOnly =
-          lensMode === "focus" &&
-          event.pointerType !== "touch" &&
-          hoveredNodeId !== null &&
-          !(hit && activeIds.has(hit.sim.id));
+        var clearsOnly = lensMode === "focus" && event.pointerType !== "touch" && offHighlight(hit);
+        // Also stops the view following the node held (see goHome).
         releaseFocus();
         pointer = {
           id: event.pointerId,
@@ -1655,13 +1664,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           clearsOnly: clearsOnly,
         };
         velocity = [0, 0];
-        if (canvas.setPointerCapture) {
-          try {
-            canvas.setPointerCapture(event.pointerId);
-          } catch (_) {
-            // Synthetic pointers can't be captured.
-          }
-        }
+        capturePointer(event.pointerId);
         if (lensMode === "focus") {
           lensTarget = p;
           if (!lensOutside) {
@@ -1689,7 +1692,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       }
 
       function onPointerMove(event) {
-        if (pinch && (event.pointerId === pinch.a || event.pointerId === pinch.b)) {
+        if (pinching(event)) {
           movePinch(event);
           return;
         }
@@ -1750,7 +1753,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       }
 
       function onPointerUp(event) {
-        if (pinch && (event.pointerId === pinch.a || event.pointerId === pinch.b)) {
+        if (pinching(event)) {
           endPinch(event);
           return;
         }
@@ -1782,7 +1785,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             if (hit && hit.sim.id === hoveredNodeId) {
               // The second tap on a selected node opens it.
               openNode(hit.sim);
-            } else if (hoveredNodeId !== null && !(hit && activeIds.has(hit.sim.id))) {
+            } else if (offHighlight(hit)) {
               // A tap off the selection and its highlighted neighbours only clears it: it neither
               // selects the node under it nor moves the view (the touch already let go of
               // following the selected node). A highlighted neighbour is selected as usual.
@@ -1834,83 +1837,79 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // between them there, so pinching also drags the graph along. Never a tap.
       function startPinch(event) {
         if (!zoomEnabled || pinch || dragged) return;
-        var pa = pointer.last;
-        var pb = localPoint(event);
-        var mid = [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2];
+        var at = localPoint(event);
+        var mid = midpoint(pointer.last, at);
         var world = screenToWorld(mid[0], mid[1]);
         if (!isFinite(world[0]) || !isFinite(world[1])) return;
         wake();
         pinch = {
-          a: pointer.id,
-          b: event.pointerId,
-          pa: pa,
-          pb: pb,
-          d0: Math.max(Math.hypot(pb[0] - pa[0], pb[1] - pa[1]), 1),
+          id: event.pointerId,
+          at: at,
+          d0: Math.max(pinchSpan(at), 1),
           z0: userZoom,
           world: world,
         };
         pointer.moved = true;
         velocity = [0, 0];
+        // Pinching takes the view over from anything easing it elsewhere.
         panTarget = null;
         viewFollow = null;
-        if (canvas.setPointerCapture) {
-          try {
-            canvas.setPointerCapture(event.pointerId);
-          } catch (_) {
-            // Synthetic pointers can't be captured.
-          }
-        }
-        movePinch(null);
+        capturePointer(event.pointerId);
+        applyPinch();
       }
 
-      // A pinching finger moved (`event`; null: none, just apply the pinch as it is).
+      function midpoint(a, b) {
+        return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      }
+
+      // Whether `event` comes from one of the fingers pinching.
+      function pinching(event) {
+        return !!pinch && (event.pointerId === pointer.id || event.pointerId === pinch.id);
+      }
+
+      // How far apart the first finger and the second (at `at`) are.
+      function pinchSpan(at) {
+        return Math.hypot(at[0] - pointer.last[0], at[1] - pointer.last[1]);
+      }
+
       function movePinch(event) {
-        if (event) {
-          var p = localPoint(event);
-          if (event.pointerId === pinch.a) pinch.pa = p;
-          else pinch.pb = p;
-          // The first finger's moves are its own too, so it carries on smoothly once the other
-          // lifts.
-          if (pointer && event.pointerId === pointer.id) {
-            pointer.last = p;
-            pointer.lastTime = event.timeStamp;
-          }
+        var p = localPoint(event);
+        if (event.pointerId === pinch.id) {
+          pinch.at = p;
+        } else {
+          // The first finger's moves are its own, so it carries on smoothly once the other lifts.
+          pointer.last = p;
+          pointer.lastTime = event.timeStamp;
         }
-        var d = Math.hypot(pinch.pb[0] - pinch.pa[0], pinch.pb[1] - pinch.pa[1]);
-        userZoom = zoomTarget = clamp((pinch.z0 * d) / pinch.d0, zoomMin, zoomMax);
-        zoomAnchor = {
-          screen: [(pinch.pa[0] + pinch.pb[0]) / 2, (pinch.pa[1] + pinch.pb[1]) / 2],
-          world: pinch.world,
-        };
+        applyPinch();
+      }
+
+      // Zooms by how far the fingers have spread, round the point between them.
+      function applyPinch() {
+        var span = pinchSpan(pinch.at);
+        userZoom = zoomTarget = clamp((pinch.z0 * span) / pinch.d0, zoomMin, zoomMax);
+        zoomAnchor = { screen: midpoint(pointer.last, pinch.at), world: pinch.world };
+        pullStirred = true;
         invalidate();
       }
 
       // One of the pinching fingers lifted: the other one goes on dragging the graph, from where
-      // it is, without a fling or a tap.
+      // it is, without a fling or a tap (the pointer has `moved`).
       function endPinch(event) {
-        var other = event.pointerId === pinch.a ? pinch.b : pinch.a;
-        var at = event.pointerId === pinch.a ? pinch.pb : pinch.pa;
+        if (event.pointerId === pointer.id) {
+          pointer.id = pinch.id;
+          pointer.start = pointer.last = pinch.at;
+          pointer.startTime = pointer.lastTime = event.timeStamp;
+        }
         pinch = null;
         zoomAnchor = null;
         velocity = [0, 0];
-        if (pointer && event.pointerId === pointer.id) {
-          pointer = {
-            id: other,
-            start: at,
-            last: at,
-            lastTime: event.timeStamp,
-            startTime: event.timeStamp,
-            moved: true,
-            stopsFling: false,
-          };
-        }
         invalidate();
       }
 
       // The mouse wheel, or a trackpad pinch (a wheel with ctrlKey), zooms round the pointer, as
-      // fast as d3-zoom does.
+      // fast as d3-zoom does. Listened for only while the graph can zoom (see allowZoom).
       function onWheel(event) {
-        if (!zoomEnabled) return;
         event.preventDefault();
         var unit = event.deltaMode === 1 ? 0.05 : event.deltaMode ? 1 : 0.002;
         var delta = -event.deltaY * unit * (event.ctrlKey ? 10 : 1);
@@ -1999,9 +1998,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       canvas.addEventListener("pointerup", onPointerUp);
       canvas.addEventListener("pointercancel", onPointerUp);
       canvas.addEventListener("pointerleave", onPointerLeave);
-      // Only listened for on a graph that can zoom: a wheel listener that may cancel scrolling
+      // Only listened for while the graph can zoom: a wheel listener that may cancel scrolling
       // slows scrolling down over it.
-      if (zoomOption) canvas.addEventListener("wheel", onWheel, { passive: false });
+      if (zoomEnabled) canvas.addEventListener("wheel", onWheel, { passive: false });
       window.addEventListener("pointermove", onWindowPointerMove, { passive: true });
       document.documentElement.addEventListener("mouseleave", onDocumentMouseLeave);
 
@@ -2847,8 +2846,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
          * centre as a selecting tap brings a node, and followed until the next touch; the focus
          * lens leaves the view as it is. Highlighted while the graph's first layout forms, it is
          * simulated so only once that has cooled. A touch lets go of it; with a mouse, only
-         * moving onto the node or one of its neighbours (which hovers that one), or pressing on
-         * another node, does. Null clears it, as `unfocus` does.
+         * moving onto the node or one of its neighbours (which hovers that one), or pressing
+         * (which, off them, clears the highlight), does. Null clears it, as `unfocus` does.
          */
         focus: function (id) {
           if (id == null) {
@@ -2908,7 +2907,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
          */
         allowZoom: function (on) {
           zoomEnabled = zoomOption && !!on;
-          if (!zoomEnabled) pinch = null;
+          if (zoomEnabled) {
+            canvas.addEventListener("wheel", onWheel, { passive: false });
+          } else {
+            canvas.removeEventListener("wheel", onWheel);
+            pinch = null;
+          }
         },
       };
 
@@ -2920,11 +2924,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       function goHome() {
         var home = simById.get(slug);
         if (!home || !isInPlay(slug)) return;
-        zoomTarget = 1;
-        zoomAnchor = null;
+        zoomTo(1);
         handle.focus(slug);
         if (lensMode === "focus") viewFollow = home;
-        invalidate();
       }
       if (focusCurrentPage) goHome();
 
@@ -2942,9 +2944,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // are, until they have found their places.
       var settling = new Set();
 
-      // Notes when the first layout has cooled; whether it has.
+      // Notes when the first layout has cooled; whether it has. A focus held while it formed is
+      // simulated from then (see physicsHovered).
       function checkLayoutSettled() {
-        if (!layoutSettled && simulation.alpha() < SIM_SETTLED_ALPHA) layoutSettled = true;
+        if (!layoutSettled && simulation.alpha() < SIM_SETTLED_ALPHA) {
+          layoutSettled = true;
+          catchUpHover();
+        }
         return layoutSettled;
       }
 
@@ -3075,7 +3081,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // where it is now, and the physics runs again before settling as it does for a hover.
           var moved = Math.hypot(w[0] - dragged.x, w[1] - dragged.y);
           if (moved > DRAG_WAKE_PIXELS / Math.max(fit.k, 1e-9)) {
-            settleStart = lastTime;
+            // Warm already, so warm() alone wouldn't start a new run.
             restartRun();
             warm(0.3);
           }
@@ -3090,7 +3096,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         // Each group is also brought to a stop at the end of a run (see restartRun).
         var restRun = runFactor(1, lastTime);
         if (physicsHovered() || dragged) {
-          var elapsed = lastTime - settleStart;
+          var elapsed = lastTime - runStart;
           var focusMotion = Math.min(
             settleFactor(elapsed, focusHold, settleFade),
             runFactor(0, lastTime),
@@ -3123,10 +3129,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           pullStale = true;
         }
         stepShadowLayout();
-        // A focus held while the first layout formed is simulated once it has cooled, including
-        // when this step brought the run to an end.
+        // This step may have cooled the first layout, by a tick or by ending the run.
         checkLayoutSettled();
-        catchUpHover();
 
         if (imagesStale) {
           imagesStale = false;
@@ -3144,16 +3148,16 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // scroll lens's mouse rests at the centre, with the graph dragged and flung beneath it.
           // A followed node reaching the mouse is hovered without the mouse moving. A director's
           // focus holds the highlight, whatever is under either.
-          if (heldFocus) {
-            // Held: nothing under the mouse or the centre takes the hover.
-          } else if (lensMode === "scroll") {
-            if (centreHover) updateHoverInfo(centreHoverId());
-          } else if (
-            (hoveredNodeId !== null || pendingHoverId !== null || (followMoved && enableHover)) &&
-            mousePoint &&
-            !pointer
-          ) {
-            hoverAt(hoverIdAt(mousePoint));
+          if (!heldFocus) {
+            if (lensMode === "scroll") {
+              if (centreHover) updateHoverInfo(centreHoverId());
+            } else if (
+              (hoveredNodeId !== null || pendingHoverId !== null || (followMoved && enableHover)) &&
+              mousePoint &&
+              !pointer
+            ) {
+              hoverAt(hoverIdAt(mousePoint));
+            }
           }
           // Fade the highlight towards whatever is hovered now (at once with no hoverFade: the
           // step is then infinite, or NaN, and approach lands on the target).
@@ -3206,6 +3210,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         canvas.removeEventListener("pointercancel", onPointerUp);
         canvas.removeEventListener("pointerleave", onPointerLeave);
         canvas.removeEventListener("wheel", onWheel);
+        if (homeButton) homeButton.removeEventListener("click", goHome);
         window.removeEventListener("pointermove", onWindowPointerMove);
         document.documentElement.removeEventListener("mouseleave", onDocumentMouseLeave);
         document.removeEventListener("themechange", onThemeChange);

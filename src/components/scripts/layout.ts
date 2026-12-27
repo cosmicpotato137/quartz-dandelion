@@ -864,6 +864,8 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   const settle = settleForce();
   const ring = ringForce();
   const bounds = boundsForce();
+  // What `focusBounds` confines when given no IDs; shared, as it is cleared every frame.
+  const noIds = new Set<string>();
   const hold = freezeForce();
   // The IDs the forces are currently split around (empty: not split).
   let split = new Set<string>();
@@ -943,7 +945,7 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   simulation.settle = (focusFactor: number, restFactor: number) => {
     settle.setFactors(focus, focusFactor, restFactor);
   };
-  simulation.focusBounds = (next: Box | null, ids: Set<string> = new Set()) => {
+  simulation.focusBounds = (next: Box | null, ids: Set<string> = noIds) => {
     bounds.setBounds(ids, next);
   };
   simulation.focusOutOfBounds = (tolerance = 0) => bounds.outside(tolerance);
