@@ -92,9 +92,9 @@ interface D3Config {
   fontSize: number;
   /** Tags to exclude */
   removeTags: string[];
-  /** Show tags as nodes */
+  /** Show tags as nodes (default true). On a tag page its tag is always shown, linked to the pages it lists */
   showTags: boolean;
-  /** Show a button that hides every tag (tag nodes, tag pages and links to them) and recomputes the graph */
+  /** Show a button that hides every tag (tag nodes, tag pages and links to them) and recomputes the graph (default true; the current tag page stays) */
   tagToggle: boolean;
   /** Show external (http/https) links as nodes */
   showExternalLinks: boolean;

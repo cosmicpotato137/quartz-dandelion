@@ -254,11 +254,16 @@ interface D3Config {
     scale: number;
     fontSize: number;
     removeTags: string[];
+    /**
+     * Show a node for each tag, linked to the pages tagged with it. Defaults to true. A tag page's
+     * graph always shows its tag, linked to the pages the tag page lists (and the tag index's graph
+     * every tag), whether this is on, the tag is in `removeTags` or tags are hidden by `tagToggle`.
+     */
     showTags: boolean;
     /**
      * Show a button on the graph that hides tag nodes and recomputes the graph without them. The
-     * choice is shared by every graph on the site and remembered between visits. Ignored when
-     * `showTags` is off.
+     * choice is shared by every graph on the site and remembered between visits; tags show until a
+     * visitor hides them. Ignored when `showTags` is off.
      */
     tagToggle: boolean;
     /** Show a node for each external (http/https) link. */

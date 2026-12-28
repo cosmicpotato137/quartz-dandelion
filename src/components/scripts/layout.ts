@@ -1,6 +1,6 @@
 // Stage 1a: turn the content index into the graph model, and set up the physics that lays it out.
 
-import { simplifySlug } from "@quartz-community/utils";
+import { getAllSegmentPrefixes, simplifySlug } from "@quartz-community/utils";
 import { clamp, smoothstep } from "./math";
 import { nodeRadius } from "./obsidian";
 
@@ -60,7 +60,8 @@ export interface GraphModelInput {
   showTags: boolean;
   /**
    * Leave out every tag node, including tag pages that are part of the content and links to them
-   * from page text. The current page is always kept.
+   * from page text. The current page is always kept, and on a tag page so are its links (see
+   * `buildGraphModel`).
    */
   hideTags?: boolean;
   removeTags: string[];
@@ -89,18 +90,31 @@ export function buildGraphModel(input: GraphModelInput): GraphModel {
     links.push({ source, target });
   }
 
+  // A tag page's graph is about its tag, so it is drawn whether tags are shown, hidden or removed:
+  // the tag is linked to every page its tag page lists (those tagged with it or with a tag nested
+  // in it, as `a/b` is in `a`), and the tag index to every tag.
+  const onTagIndex = slug === "tags/" || slug === "tags";
+  const onTagPage = !onTagIndex && slug.startsWith("tags/");
+
   data.forEach((details, source) => {
     if (!validLinks.has(source)) return;
     for (const out of details.links ?? []) {
       const dest = simplifySlug(out);
       if (validLinks.has(dest)) addLink(source, dest);
     }
-    if (showTags) {
-      for (const tag of details.tags ?? []) {
-        if (removeTags.includes(tag)) continue;
-        const tagSlug = simplifySlug("tags/" + tag);
+    for (const tag of details.tags ?? []) {
+      const tagSlug = simplifySlug("tags/" + tag);
+      if (showTags && !removeTags.includes(tag)) {
         allTags.add(tagSlug);
         addLink(source, tagSlug);
+      }
+      if (onTagIndex && !removeTags.includes(tag)) {
+        addLink(slug, tagSlug);
+      } else if (
+        onTagPage &&
+        getAllSegmentPrefixes(tag).some((prefix) => simplifySlug("tags/" + prefix) === slug)
+      ) {
+        addLink(source, slug);
       }
     }
   });
@@ -149,6 +163,14 @@ export function buildGraphModel(input: GraphModelInput): GraphModel {
     validLinks.forEach((id) => neighbourhood.add(id));
     allTags.forEach((id) => neighbourhood.add(id));
     externalTitles.forEach((_text, url) => neighbourhood.add(url));
+    // A tag page that is no page of the content and no shown tag still has its tag drawn.
+    if (onTagIndex || onTagPage) {
+      neighbourhood.add(slug);
+      for (const l of links) {
+        if (l.source === slug) neighbourhood.add(l.target);
+        if (l.target === slug) neighbourhood.add(l.source);
+      }
+    }
   }
 
   const linkImages = input.linkImages ?? {};
@@ -166,9 +188,11 @@ export function buildGraphModel(input: GraphModelInput): GraphModel {
     const tag = !external && id.startsWith("tags/");
     const text = external
       ? (externalTitles.get(id) ?? id)
-      : tag
-        ? "#" + id.substring(5)
-        : data.get(id)?.title || id;
+      : id === "tags/"
+        ? data.get(id)?.title || "Tags"
+        : tag
+          ? "#" + id.substring(5)
+          : data.get(id)?.title || id;
     const image = imageOf(id);
     const radius = nodeRadius(weights.get(id) ?? 0, nodeSize);
     const node: GraphNode = {

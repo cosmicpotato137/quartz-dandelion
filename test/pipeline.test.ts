@@ -209,6 +209,78 @@ describe("buildGraphModel", () => {
     const onTag = buildGraphModel({ ...input, slug: "tags/t", depth: 1, hideTags: true });
     expect(onTag.nodes.map((n) => n.id).sort()).toEqual(["a", "tags/t"]);
   });
+
+  describe("on a tag page", () => {
+    // Tag pages Quartz makes itself aren't in the content index.
+    const tagged = content({
+      a: { title: "A", links: ["b"], tags: ["t", "x/y"] },
+      b: { title: "B", tags: ["x"] },
+      c: { title: "C", tags: ["x/y/z"] },
+      d: { title: "D", links: ["a"] },
+    });
+    const input = {
+      data: tagged,
+      externalLinks: {},
+      depth: 1,
+      showTags: false,
+      removeTags: [],
+      nodeSize: 1,
+    };
+    const ids = (model: ReturnType<typeof buildGraphModel>) => model.nodes.map((n) => n.id).sort();
+    const links = (model: ReturnType<typeof buildGraphModel>) =>
+      model.links.map((l) => l.source.id + ">" + l.target.id).sort();
+
+    it("links the tag to the pages tagged with it, with tags off or hidden", () => {
+      for (const options of [{}, { showTags: true, hideTags: true }]) {
+        const model = buildGraphModel({ ...input, ...options, slug: "tags/t" });
+        expect(ids(model)).toEqual(["a", "tags/t"]);
+        expect(links(model)).toEqual(["a>tags/t"]);
+        const tag = model.nodes.find((n) => n.id === "tags/t")!;
+        expect(tag.tag).toBe(true);
+        expect(tag.text).toBe("#t");
+      }
+    });
+
+    it("lists pages under a tag nested in it, as its tag page does", () => {
+      expect(ids(buildGraphModel({ ...input, slug: "tags/x" }))).toEqual(["a", "b", "c", "tags/x"]);
+      expect(ids(buildGraphModel({ ...input, slug: "tags/x/y" }))).toEqual(["a", "c", "tags/x/y"]);
+    });
+
+    it("keeps a removed tag on its own page", () => {
+      const model = buildGraphModel({
+        ...input,
+        showTags: true,
+        removeTags: ["t"],
+        slug: "tags/t",
+      });
+      expect(ids(model)).toEqual(["a", "tags/t"]);
+    });
+
+    it("shows the other tags with tags on, and goes on through their pages", () => {
+      const model = buildGraphModel({ ...input, showTags: true, slug: "tags/t", depth: 2 });
+      expect(ids(model)).toEqual(["a", "b", "d", "tags/t", "tags/x/y"]);
+    });
+
+    it("links the tag index to every tag", () => {
+      const model = buildGraphModel({ ...input, slug: "tags/", removeTags: ["x"] });
+      expect(ids(model)).toEqual(["tags/", "tags/t", "tags/x/y", "tags/x/y/z"]);
+      expect(model.nodes.find((n) => n.id === "tags/")!.text).toBe("Tags");
+    });
+
+    it("is in the whole graph even when tags are off", () => {
+      const model = buildGraphModel({ ...input, slug: "tags/x", depth: -1 });
+      expect(ids(model)).toEqual(["a", "b", "c", "d", "tags/x"]);
+      expect(model.nodes.filter((n) => n.tag).map((n) => n.id)).toEqual(["tags/x"]);
+      const index = buildGraphModel({ ...input, slug: "tags/", depth: -1 });
+      expect(ids(index)).toContain("tags/t");
+      expect(ids(index)).toContain("tags/");
+    });
+
+    it("leaves other pages' graphs as they were", () => {
+      const model = buildGraphModel({ ...input, slug: "a", depth: -1 });
+      expect(model.nodes.some((n) => n.tag)).toBe(false);
+    });
+  });
 });
 
 function renderNode(id: string, x: number, y: number, color: RGB, radius = 10): RenderNode {
