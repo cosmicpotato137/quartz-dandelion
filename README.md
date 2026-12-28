@@ -633,6 +633,7 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
   initial: ["intro/hi"], // node IDs (simplified slugs) shown at first; leave out to show every node
   revealFade: 600, // ms a revealed node takes to fade in
   stableFit: true, // keep the canvas-sized box round the origin in view, so a small graph isn't zoomed in on
+  spacing: 0.5, // lay nodes out half as far apart as the settings would (links, repulsion, collision); see spacing()
   // A graph too big for the canvas overflows it as the local and global graphs do (`nodeSpacing`, `lensEdgePan`).
   canOpen: (id) => id !== "intro/hi", // whether clicking a node opens it
   zoom: false, // whether it can be zoomed from the start (if its `zoom` option allows); see allowZoom
@@ -662,7 +663,8 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     // highlighted and this node isn't in it.
     graph.pinLabel("intro/hi", true);
     // Fade nodes in, each budding off its parent. While a node is hovered, those revealed are kept where the lens draws
-    // them at least their plain size, unlike its other neighbours, which may lie out of sight.
+    // them at least their plain size, unlike its other neighbours, which may lie out of sight (on touch screens, where
+    // a finger can scroll to them, revealed nodes may too).
     graph.reveal(["about", "notes"], { about: "intro/hi" });
     graph.reveal(["next"], "intro/hi", { fade: 250, pop: true }); // pop in: grow past full size, flung out
     graph.reveal(["more"], "intro/hi", { pop: true, centre: true }); // pop in at the middle of the canvas
@@ -673,6 +675,8 @@ const cleanup = await window.quartzGraph.render(container, "intro/hi", {
     // laid out), or the graph torn down.
     graph.reveal(["last"], "about").then(() => graph.pinLabel("last", true));
     graph.setStableFit(false); // fit the graph as the local and global graphs do
+    // Lay the graph out as far apart as its settings say again (or `s` times that); the layout eases to it.
+    graph.spacing(1);
     graph.allowZoom(true); // let it be zoomed (if its `zoom` option allows); false stops it
     graph.nodes(); // every node: { id, text, tag, external }
     graph.links(); // every link: [source, target]

@@ -16,6 +16,7 @@ import {
   planRings,
   ringSlots,
   settleFactor,
+  validScale,
 } from "./layout";
 import { clamp, easeFactor, lerp, smoothstep } from "./math";
 import {
@@ -66,6 +67,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
   // and each update warms the simulation to at least this alpha so the springs can follow.
   var PULL_TOLERANCE = 0.01;
   var PULL_ALPHA = 0.1;
+  // How warm a director's `spacing` change makes the physics, so the layout grows or shrinks to it.
+  var SPACING_ALPHA = 0.3;
   // Hover pulls the hovered node's links in this much harder than merely passing close to a node.
   var HOVER_PULL_FACTOR = 1.8;
   // While a node is hovered, nodes revealed during the hover are kept where the lens draws them at
@@ -481,12 +484,16 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         };
       }
 
-      var baseLinkDistance = Math.max(0, forceNumber("linkDistance"));
+      // A director's `spacing` lays the graph out that many times its plain size (see `spacing`).
+      var plainLinkDistance = Math.max(0, forceNumber("linkDistance"));
+      var spacing = validScale(director.spacing);
+      var baseLinkDistance = plainLinkDistance * spacing;
       var simulationForces = {
         centreStrength: sliderToStrength(forceNumber("centreForce")),
         chargeStrength: repelStrength(forceNumber("repelForce")),
         linkStrength: sliderToStrength(forceNumber("linkForce")),
         linkDistance: baseLinkDistance,
+        lengthScale: spacing,
       };
 
       await fontReady;
@@ -2022,13 +2029,20 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         fadeHiddenLabels: lensMode === "scroll" && lensSpread > 0,
       };
 
-      // Keeps the nodes revealed during the current hover (a page budding off the hovered one)
-      // where the lens draws them at least their plain size (keepBox around the lens centre, in
-      // world space), so one budding off a node near the edge swings round to the open side
-      // instead of landing out of sight or squeezed against the rim. The hovered node's other
-      // neighbours may lie out of sight, rather than bunch up inside the canvas.
+      // Focus lens: keeps the nodes revealed during the current hover (a page budding off the
+      // hovered one) where the lens draws them at least their plain size (keepBox around the lens
+      // centre, in world space), so one budding off a node near the edge swings round to the open
+      // side instead of landing out of sight or squeezed against the rim. The hovered node's other
+      // neighbours may lie out of sight, rather than bunch up inside the canvas. The scroll lens
+      // has no box: on a phone it is small enough that revealed pages piled up against its edges
+      // and stopped moving, and a finger can scroll to whatever lies out of sight.
       function updateKeepBox() {
-        if (revealedInHover.size === 0 || !physicsHovered() || !(fit.k > 0)) {
+        if (
+          lensMode === "scroll" ||
+          revealedInHover.size === 0 ||
+          !physicsHovered() ||
+          !(fit.k > 0)
+        ) {
           simulation.focusBounds(null);
           return;
         }
@@ -2896,6 +2910,24 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           }
           return out;
         },
+        /**
+         * Lays the graph out `s` times as far apart as the site's settings would (links, repulsion
+         * and collision; nodes keep their size), easing to it; 1 or nothing goes back to them.
+         */
+        spacing: function (s) {
+          var next = validScale(s);
+          if (next === spacing) return;
+          spacing = next;
+          baseLinkDistance = plainLinkDistance * spacing;
+          simulationForces.linkDistance = baseLinkDistance;
+          simulationForces.lengthScale = spacing;
+          simulation.lengthScale(spacing);
+          // Every rest length is worked out again from the new link distance (see updateLinkPull).
+          restAtBase = false;
+          pullStale = true;
+          warm(SPACING_ALPHA);
+          invalidate();
+        },
         /** The ID of the hovered node, or null. */
         hovered: function () {
           return hoveredNodeId;
@@ -3423,6 +3455,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
     //   positions: {id: [x, y]} where to start nodes, in world coordinates
     //   revealFade: number      ms a revealed node takes to fade in (default 600)
     //   stableFit: boolean      keep the canvas-sized box round the origin in view (see above)
+    //   spacing: number         lay the graph out this many times as far apart (see handle.spacing)
     //   canOpen(id): boolean    whether clicking node `id` opens it (default: yes)
     //   onHover(id | null)      called, at the start of a frame, whenever the hovered node changes
     //   attach(handle)          called once before the first frame with the handle defined above

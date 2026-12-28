@@ -1306,6 +1306,68 @@ describe("hover isolation", () => {
     expect(fresh.map((n) => n.vx)).toEqual([50, 50, 50, 0, 0]);
   });
 
+  it("scales repulsion and collision with the layout's length scale", () => {
+    // What each new repulsion and collision force was made with.
+    const charges: { strength: number; distanceMin: number }[] = [];
+    const radii: ((n: GraphNode) => number)[] = [];
+    const chainable = () => {
+      const f = Object.assign(() => {}, {
+        distance: () => f,
+        distanceMin: () => f,
+        strength: () => f,
+        initialize: () => {},
+      });
+      return f;
+    };
+    const sim: Record<string, unknown> = {
+      force(_name: string, f: { initialize?: (n: GraphNode[]) => void }) {
+        f.initialize?.([]);
+        return sim;
+      },
+    };
+    const d3 = {
+      forceLink: () => chainable(),
+      forceCollide: (radius: (n: GraphNode) => number) => (radii.push(radius), chainable()),
+      forceManyBody: () => {
+        const c = { strength: 0, distanceMin: 0 };
+        charges.push(c);
+        const f = Object.assign(() => {}, {
+          strength: (s: number) => ((c.strength = s), f),
+          distanceMin: (d: number) => ((c.distanceMin = d), f),
+          initialize: () => {},
+        });
+        return f;
+      },
+      forceSimulation: () => sim,
+    };
+    const forces = { centreStrength: 0.5, chargeStrength: -100, linkStrength: 1, linkDistance: 10 };
+    const small = { ...node("s"), radius: 8 };
+    const simulation = createSimulation(d3, { nodes: [], links: [], linkKeys: new Set() }, forces);
+    expect(charges.at(-1)).toEqual({ strength: -100, distanceMin: 30 });
+    expect(radii.at(-1)!(small)).toBe(60);
+    simulation.lengthScale(0.5);
+    // Repulsion falls off with distance, so a quarter of it balances links half as long.
+    expect(charges.at(-1)).toEqual({ strength: -25, distanceMin: 15 });
+    expect(radii.at(-1)!(small)).toBe(30);
+    // A node bigger than the collision radius keeps its own.
+    expect(radii.at(-1)!({ ...small, radius: 45 })).toBe(45);
+    simulation.lengthScale(1);
+    expect(charges.at(-1)).toEqual({ strength: -100, distanceMin: 30 });
+    // Made at a scale from the start; anything but a positive number is 1.
+    createSimulation(
+      d3,
+      { nodes: [], links: [], linkKeys: new Set() },
+      { ...forces, lengthScale: 2 },
+    );
+    expect(charges.at(-1)).toEqual({ strength: -400, distanceMin: 60 });
+    createSimulation(
+      d3,
+      { nodes: [], links: [], linkKeys: new Set() },
+      { ...forces, lengthScale: 0 },
+    );
+    expect(charges.at(-1)).toEqual({ strength: -100, distanceMin: 30 });
+  });
+
   it("holds nodes outside the simulated window still, but never the hovered neighbourhood", () => {
     const forces = new Map<string, (alpha: number) => void>();
     const chargeGroups: string[][] = [];

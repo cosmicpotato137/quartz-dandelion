@@ -198,6 +198,12 @@ export interface SimulationForces {
   chargeStrength: number;
   linkStrength: number;
   linkDistance: number;
+  /**
+   * How far apart the layout puts nodes, as a fraction of the plain layout: repulsion and
+   * collision are scaled to match `linkDistance` (the caller scales that), so the layout keeps its
+   * shape at this size. 1 when left out.
+   */
+  lengthScale?: number;
 }
 
 /** Shortens a link's rest length around the pointer without bypassing the other physics forces. */
@@ -470,6 +476,11 @@ export function boundsForce(strength = 0.25): BoundsForce {
   return force;
 }
 
+/** A layout size (see `SimulationForces.lengthScale`): 1 unless a positive number. */
+export function validScale(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 1;
+}
+
 /** Holds nodes still: see `freezeForce`. */
 export interface FreezeForce extends Force {
   /** Hold the nodes in `still` where they are; an empty set lets every node move. */
@@ -501,6 +512,8 @@ export interface StillChargeForce extends Force {
    * called again. No still nodes pushes nothing.
    */
   setNodes(targets: GraphNode[], still: GraphNode[]): void;
+  /** Changes the push's strength and least distance; they apply from the next `setNodes`. */
+  setStrength(strength: number, distanceMin: number): void;
 }
 
 // A quadtree cell as d3 builds it, with the charge totals `stillCharge` keeps on it.
@@ -525,7 +538,7 @@ interface ChargeQuad {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function stillCharge(d3: any, strength: number, distanceMin: number): StillChargeForce {
   const theta2 = 0.81;
-  const min2 = distanceMin * distanceMin;
+  let min2 = distanceMin * distanceMin;
   let targets: GraphNode[] = [];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let tree: any = null;
@@ -603,6 +616,10 @@ export function stillCharge(d3: any, strength: number, distanceMin: number): Sti
   }) as StillChargeForce;
   force.initialize = (_nodes, rand) => {
     if (rand) random = rand;
+  };
+  force.setStrength = (nextStrength, nextDistanceMin) => {
+    strength = nextStrength;
+    min2 = nextDistanceMin * nextDistanceMin;
   };
   force.setNodes = (nextTargets, still) => {
     targets = still.length > 0 ? nextTargets : [];
@@ -844,23 +861,33 @@ export function ringForce(strength = 0.1): RingForce {
  * another go slack, while they still push on the moving nodes (`stillCharge`) and their links to
  * moving nodes still pull those along. The hovered or dragged neighbourhood and pinned nodes are
  * never held, whatever `ids` says. Null or an empty set lets every node move again.
+ *
+ * `simulation.lengthScale(s)` lays the graph out `s` times the plain layout's size (see
+ * `SimulationForces.lengthScale`).
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createSimulation(d3: any, model: GraphModel, forces: SimulationForces) {
   let strengths = groupedLinkStrengths(model.links, new Set(), forces.linkStrength);
+  // The layout's size against the plain layout (see `lengthScale`): repulsion falls off with
+  // distance, so it scales with its square to balance links scaled by `scale`.
+  let scale = validScale(forces.lengthScale);
+  const chargeStrength = () => forces.chargeStrength * scale * scale;
   const linkSpring = d3
     .forceLink(model.links)
     .distance(forces.linkDistance)
     .strength((_link: GraphLink, i: number) => strengths[i]);
   const charge = partitionedForce(() =>
-    d3.forceManyBody().strength(forces.chargeStrength).distanceMin(30),
+    d3
+      .forceManyBody()
+      .strength(chargeStrength())
+      .distanceMin(30 * scale),
   );
   const centre = centreForce(forces.centreStrength);
   let focus = new Set<string>();
   const collide = partitionedForce(() =>
-    d3.forceCollide((d: GraphNode) => Math.max(60, d.radius)).strength(0.5),
+    d3.forceCollide((d: GraphNode) => Math.max(60 * scale, d.radius)).strength(0.5),
   );
-  const pushFromStill = stillCharge(d3, forces.chargeStrength, 30);
+  const pushFromStill = stillCharge(d3, chargeStrength(), 30 * scale);
   const settle = settleForce();
   const ring = ringForce();
   const bounds = boundsForce();
@@ -949,6 +976,18 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     bounds.setBounds(ids, next);
   };
   simulation.focusOutOfBounds = (tolerance = 0) => bounds.outside(tolerance);
+  /**
+   * Lays the graph out `next` times the size of the plain layout: repulsion and collision change
+   * to match. The caller scales the link distances to match (their rest lengths are its own).
+   */
+  simulation.lengthScale = (next: number) => {
+    const s = validScale(next);
+    if (s === scale) return;
+    scale = s;
+    pushFromStill.setStrength(chargeStrength(), 30 * scale);
+    // Rebuilding the pairwise forces makes new repulsion and collision at the new size.
+    regroup();
+  };
   simulation.focusRing = (
     hub: GraphNode | null,
     slots: Map<string, RingSlot> | null,
