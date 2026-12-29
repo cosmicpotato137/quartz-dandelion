@@ -214,6 +214,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>' +
       '<polyline points="9 22 9 12 15 12 15 22"/></svg>';
 
+    var locateIconSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<circle cx="12" cy="12" r="10"/><line x1="22" y1="12" x2="18" y2="12"/>' +
+      '<line x1="6" y1="12" x2="2" y2="12"/><line x1="12" y1="6" x2="12" y2="2"/>' +
+      '<line x1="12" y1="22" x2="12" y2="18"/></svg>';
+
     // A button for the row in the graph's top right corner (`.graph-controls`), showing `label`
     // as its tooltip (see graph.scss) and naming it by it.
     function graphButton(controls, className, icon, label, onClick) {
@@ -361,10 +368,16 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var zoomEnabled = zoomOption && (!directed || director.zoom === true);
       var zoomMin = clamp(numberOr(config.maxZoomOut, 25), 1, 100) / 100;
       var zoomMax = clamp(numberOr(config.maxZoomIn, 400), 100, 10000) / 100;
-      // The page's own graphs can have a button that goes back to the current page, and can
-      // start with it highlighted (see goHome). A directed graph's director decides such things.
+      // The page's own graphs can have a button that goes to the home page, one that goes back
+      // to the current page, and can start with the current page highlighted (see goToPage). A
+      // directed graph's director decides such things.
       var showHomeButton = !directed && config.homeButton === true;
+      var showLocateButton = !directed && config.locateButton === true;
       var focusCurrentPage = !directed && config.focusCurrent === true;
+      // The home page's node ID, as the graph names pages ("index" for the site's home page).
+      var homeId = typeof config.homePage === "string" ? config.homePage.trim() : "";
+      homeId = simplifySlug(homeId.replace(/^\/+/, "").replace(/\.md$/i, ""));
+      if (homeId === "") homeId = "index";
 
       // Display and force settings, falling back to the defaults for missing or mistyped values.
       function displayNumber(name, min = -Infinity, max = Infinity) {
@@ -552,7 +565,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // Its listener reaches this whole graph, so teardown takes it off (the button stays until
       // the container is next redrawn).
       var homeButton = null;
-      if (showHomeButton || canToggleTags) {
+      var locateButton = null;
+      if (showHomeButton || showLocateButton || canToggleTags) {
         var controls = document.createElement("div");
         controls.className = "graph-controls";
         graph.appendChild(controls);
@@ -561,8 +575,17 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             controls,
             "graph-home",
             homeIconSvg,
-            "Go to the current page",
+            "Go to the home page",
             goHome,
+          );
+        }
+        if (showLocateButton) {
+          locateButton = graphButton(
+            controls,
+            "graph-locate",
+            locateIconSvg,
+            "Go to the current page",
+            goToCurrent,
           );
         }
         if (canToggleTags) addTagToggle(controls, hideTags);
@@ -860,7 +883,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // the canvas, how far apart the two and how big the zoom were at the start, and the world
       // point between them then, which stays between them.
       var pinch = null;
-      // Focus lens: a node the view keeps centred on (see goHome), as far as the graph allows,
+      // Focus lens: a node the view keeps centred on (see goToPage), as far as the graph allows,
       // until the view is moved or zoomed by hand or the highlight is let go of. Null: none.
       var viewFollow = null;
 
@@ -1089,7 +1112,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         return moved;
       }
 
-      /** Focus lens: centres the view on the node it follows (see goHome); true if there is one. */
+      /** Focus lens: centres the view on the node it follows (see goToPage); true if there is one. */
       function followView() {
         if (!viewFollow || !placed(viewFollow)) return false;
         viewCentre = [viewFollow.x, viewFollow.y];
@@ -1476,13 +1499,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         }
       }
 
-      // A mouse is over node `id` now (null: none): highlights it once the mouse has stayed on it
-      // for `hoverDelay` ms. Only a node that isn't highlighted waits: one already highlighted
-      // (the hovered node's neighbours) takes the hover at once, and whatever is highlighted
-      // stays so while the mouse waits on another node. Leaving every node takes effect at once.
-      // Call it again as the mouse or the nodes move, so the wait starts over on another node.
+      // A mouse is over node `id` now (null: none): hovers it once the mouse has stayed on it for
+      // `hoverDelay` ms. Every node waits, highlighted (the hovered node's neighbours) or not, and
+      // whatever is highlighted stays so while the mouse waits on another node. Staying on the
+      // hovered node keeps it, and leaving every node takes effect at once. Call it again as the
+      // mouse or the nodes move, so the wait starts over on another node.
       function hoverAt(id) {
-        if (id === null || activeIds.has(id) || hoverDelay <= 0) {
+        if (id === null || id === hoveredNodeId || hoverDelay <= 0) {
           var waited = pendingHoverId !== null;
           updateHoverInfo(id);
           // The node waited on showed the pointer (clicking opens it): put back the cursor for
@@ -1657,7 +1680,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         // node (empty space, or a node that isn't highlighted) only clears the highlight. It
         // neither highlights, drags nor opens the node under it.
         var clearsOnly = lensMode === "focus" && event.pointerType !== "touch" && offHighlight(hit);
-        // Also stops the view following the node held (see goHome).
+        // Also stops the view following the node held (see goToPage).
         releaseFocus();
         pointer = {
           id: event.pointerId,
@@ -2948,19 +2971,28 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         },
       };
 
-      // The home button, and the graph opening with `focusCurrent`: highlights the current page as
-      // a director's `focus` does (the intro's finale highlights its last page so), and brings it
-      // back into view as the graph was first drawn: zoomed back, and centred on it as far as the
-      // graph allows (on the scroll lens, followed until the next touch; on the focus lens, until
-      // the view is moved or zoomed by hand or the highlight is let go of).
-      function goHome() {
-        var home = simById.get(slug);
-        if (!home || !isInPlay(slug)) return;
-        zoomTo(1);
-        handle.focus(slug);
-        if (lensMode === "focus") viewFollow = home;
+      // The home and locate buttons, and the graph opening with `focusCurrent`: highlights page
+      // `id` as a director's `focus` does (the intro's finale highlights its last page so), and
+      // centres the view on it as far as the graph allows (on the scroll lens, followed until the
+      // next touch; on the focus lens, until the view is moved or zoomed by hand or the highlight
+      // is let go of). With `zoomBack`, also zooms back to the size the graph was first drawn at.
+      // Does nothing while the page isn't in the graph.
+      function goToPage(id, zoomBack) {
+        // A folder's page is named "folder/"; a home page set as "folder" means it.
+        if (!simById.has(id) && simById.has(id + "/")) id = id + "/";
+        var node = simById.get(id);
+        if (!node || !isInPlay(id)) return;
+        if (zoomBack) zoomTo(1);
+        handle.focus(id);
+        if (lensMode === "focus") viewFollow = node;
       }
-      if (focusCurrentPage) goHome();
+      function goHome() {
+        goToPage(homeId, true);
+      }
+      function goToCurrent() {
+        goToPage(slug, false);
+      }
+      if (focusCurrentPage) goToPage(slug, true);
 
       // --- The simulated window: a graph bigger than the canvas is only simulated round the view. ---
 
@@ -3243,6 +3275,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         canvas.removeEventListener("pointerleave", onPointerLeave);
         canvas.removeEventListener("wheel", onWheel);
         if (homeButton) homeButton.removeEventListener("click", goHome);
+        if (locateButton) locateButton.removeEventListener("click", goToCurrent);
         window.removeEventListener("pointermove", onWindowPointerMove);
         document.documentElement.removeEventListener("mouseleave", onDocumentMouseLeave);
         document.removeEventListener("themechange", onThemeChange);

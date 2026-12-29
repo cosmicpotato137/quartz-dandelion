@@ -80,8 +80,12 @@ interface D3Config {
   maxZoomIn?: number;
   /** With zoom: how far out, as a percentage of the size the graph is first drawn at (1 to 100, default 25) */
   maxZoomOut?: number;
-  /** Show a button that highlights the current page and brings it back into view (local false, global true) */
+  /** Show a button that highlights `homePage` and brings it into view, zoomed back (local false, global true) */
   homeButton?: boolean;
+  /** The page the home button goes to, as a slug (default "index", the site's home page) */
+  homePage?: string;
+  /** Show a button that highlights the current page and centres the view on it, keeping the zoom (local false, global true) */
+  locateButton?: boolean;
   /** Highlight the current page when the graph opens, as the home button does (local false, global true) */
   focusCurrent?: boolean;
   /** Depth of connections to show (-1 for all) */
@@ -369,9 +373,12 @@ quartz-graph-intro gives its last intro page at the end of its finale, and it is
 its neighbourhood gathering round it apart from the rest), from the moment the graph's first layout has cooled. With a
 mouse the highlight stays until the mouse moves onto the page or one of its neighbours (which
 then takes the hover) or clicks (a click off them clears it); a touch lets go of it, and on a touch screen the page is also brought
-to the centre of the lens and followed there. The home button (a house, in the top right corner, beside the tag toggle)
-does the same at any time, and also zooms back to the size the graph was first drawn at. `focusCurrent` and
-`homeButton` turn each off (`false`), or on for the local graph.
+to the centre of the lens and followed there. The locate button (a crosshair, in the top right corner, beside the tag
+toggle) does the same at any time, keeping the zoom as it is. The home button (a house, beside it) does the same for the
+home page, `homePage` (a slug: `"index"`, the default, is the site's home page; a leading `/` and a `.md` ending are
+ignored), and also zooms back to the size the graph was first drawn at; while the home page isn't in the graph (a
+local graph far from it) it does nothing. `focusCurrent`, `locateButton` and `homeButton` turn each off (`false`), or on
+for the local graph.
 
 Every graph button shows what it does in a tooltip below it, on screens that can hover, and when focused from the
 keyboard. The local graph's button that opens the global graph is drawn as an "expand" arrow pair.
@@ -422,7 +429,7 @@ plugins:
 | `display.hoverShift`     | `1`     | How far the highlighted nodes move against the mouse while hovering, as a multiple of how far the mouse moves across the graph, 0 to 4. 1 moves them the same distance the other way; 0 leaves them where they are. Moving towards the middle of the canvas shifts them less, the closer to an edge.                                                                                                                                                                                                                   |
 | `display.hoverEdgeBias`  | `1`     | How strongly `hoverShift` keeps the highlighted nodes off the canvas edges, 0 to 8. 0 treats moving towards and away from the middle alike. Above 1, moving towards the middle stops shifting them sooner (at 1/√bias of the way to the edge), and moving away from it shifts them up to `bias` times as far near the edge, pulling them back in.                                                                                                                                                                      |
 | `display.hoverFade`      | `250`   | Milliseconds the hover highlight takes to fade in and out: the hovered neighbourhood's link colours and labels, and the dimming of the rest of the graph. Moving straight from one node to another crossfades the two, so sweeping the mouse across the graph doesn't flicker. 0 switches at once.                                                                                                                                                                                                                     |
-| `display.hoverDelay`     | `200`   | Mouse only. Milliseconds the pointer has to stay on a node that isn't highlighted before it is, so a mouse passing over nodes on its way elsewhere doesn't highlight each one. While it waits on a node, whatever was highlighted stays highlighted. Moving onto a highlighted node (one of the hovered node's neighbours) hovers it at once, and leaving every node clears the highlight at once, as do presses, taps and the touch lens. 0 highlights at once.                                                       |
+| `display.hoverDelay`     | `200`   | Mouse only. Milliseconds the pointer has to stay on a node before it is hovered, so a mouse passing over nodes on its way elsewhere doesn't highlight each one. Every node waits, the hovered node's highlighted neighbours included. While it waits on a node, whatever was highlighted stays highlighted. Leaving every node clears the highlight at once; presses, taps and the touch lens aren't delayed. 0 highlights at once.                                                                                    |
 | `forces.hoverRestHold`   | `1000`  | Milliseconds the rest of the graph keeps moving after a hover starts before it eases to a stop. While a node is dragged, the whole graph follows `hoverFocusHold` instead.                                                                                                                                                                                                                                                                                                                                             |
 | `forces.hoverFocusHold`  | `2000`  | Milliseconds the hovered or dragged node's neighbourhood keeps moving before it eases to a stop. Each move of a dragged node restarts the clock.                                                                                                                                                                                                                                                                                                                                                                       |
 | `forces.hoverSettleFade` | `1000`  | Milliseconds either group takes to ease from moving to standing still, here and for `stopAfter` and `stopEnergy`. 0 stops it at once.                                                                                                                                                                                                                                                                                                                                                                                  |

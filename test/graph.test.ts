@@ -72,10 +72,22 @@ describe("Graph buttons and zoom", () => {
     expect(findVNode(button, (p) => typeof p.points === "string")).toBeTruthy();
   });
 
-  it("zooms, focuses the current page and has a home button on the global graph only", () => {
+  it("zooms, focuses the current page and has home and locate buttons on the global graph only", () => {
     const { localGraph, globalGraph } = resolveGraphOptions();
-    expect(localGraph).toMatchObject({ zoom: false, homeButton: false, focusCurrent: false });
-    expect(globalGraph).toMatchObject({ zoom: true, homeButton: true, focusCurrent: true });
+    expect(localGraph).toMatchObject({
+      zoom: false,
+      homeButton: false,
+      homePage: "index",
+      locateButton: false,
+      focusCurrent: false,
+    });
+    expect(globalGraph).toMatchObject({
+      zoom: true,
+      homeButton: true,
+      homePage: "index",
+      locateButton: true,
+      focusCurrent: true,
+    });
     expect(globalGraph).toMatchObject({ maxZoomIn: 400, maxZoomOut: 25 });
   });
 

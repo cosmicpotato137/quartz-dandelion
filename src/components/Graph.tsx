@@ -44,11 +44,22 @@ export interface D3Config {
    */
   maxZoomOut?: number;
   /**
-   * Show a button on the graph that highlights the current page and brings it back into view,
-   * zoomed as the graph first was. Defaults to false for the local graph and true for the global
-   * graph.
+   * Show a button on the graph that highlights `homePage` and brings it back into view, zoomed as
+   * the graph first was. Does nothing while the home page isn't in the graph (a local graph far
+   * from it). Defaults to false for the local graph and true for the global graph.
    */
   homeButton?: boolean;
+  /**
+   * The page the home button goes to, as a slug: `"index"` (the default) is the site's home page,
+   * `"notes/start"` the page at `notes/start.md`. A leading slash and a `.md` ending are ignored.
+   */
+  homePage?: string;
+  /**
+   * Show a button on the graph that highlights the current page and centres the view on it,
+   * keeping the zoom as it is. Defaults to false for the local graph and true for the global
+   * graph.
+   */
+  locateButton?: boolean;
   /**
    * Highlight the current page as soon as the graph is drawn, as the home button does: held as if
    * it were hovered until the mouse moves onto it or one of its neighbours (or clicks: off them,
@@ -127,6 +138,8 @@ const localGraphDefaults: D3Config = {
   maxZoomIn: 400,
   maxZoomOut: 25,
   homeButton: false,
+  homePage: "index",
+  locateButton: false,
   focusCurrent: false,
   depth: 1,
   scale: 1,
@@ -146,7 +159,7 @@ const localGraphDefaults: D3Config = {
 const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
   localGraph: localGraphDefaults,
   // The whole graph, focusing on a hovered neighbourhood, and taps select. It zooms, and it opens
-  // on the current page, highlighted, with a button that goes back to it.
+  // on the current page, highlighted, with buttons that go to the home page and back to it.
   globalGraph: {
     ...localGraphDefaults,
     depth: -1,
@@ -154,6 +167,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     tapAction: "select",
     zoom: true,
     homeButton: true,
+    locateButton: true,
     focusCurrent: true,
   },
 };
