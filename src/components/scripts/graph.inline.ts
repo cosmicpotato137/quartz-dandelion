@@ -697,11 +697,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           screen: { x: 0, y: 0, scale: 1, visibility: 0, labelRange: 1 },
           shape: node.external ? SHAPE_DIAMOND : SHAPE_DISC,
           // Which theme colour the node is (see paint): the current page and external links the
-          // secondary colour, visited pages and tags the tertiary, and the rest grey.
+          // secondary colour, visited pages the tertiary, and the rest grey. A tag counts as visited
+          // once its tag page has been, so until then it is grey like any other unvisited page.
           tint:
             node.id === slug || node.external
               ? "secondary"
-              : visited.has(node.id) || node.tag
+              : visited.has(node.id)
                 ? "tertiary"
                 : "gray",
           hollow: hollow,
@@ -3386,7 +3387,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       cleanupLocal();
       var thisGeneration = ++currentRenderGeneration;
       var slug = getSlugFromUrl();
-      addToVisited(slug);
+      // Simplified, as the nodes' ids are, so the tag index ("tags/index") is seen as visited too.
+      addToVisited(simplifySlug(slug));
 
       var localContainers = document.querySelectorAll(".graph-container");
       for (var i = 0; i < localContainers.length; i++) {

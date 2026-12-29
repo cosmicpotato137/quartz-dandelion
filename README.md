@@ -508,8 +508,8 @@ A link with an image inside it turns the node it points to into that image. Both
 ```
 
 - The node keeps its shape, a circle for a page or a diamond for an external link, and shows the image inside a ring
-  of the node's usual colour (`--secondary` for the current page and external links, `--tertiary` for visited pages,
-  `--gray` otherwise). It has **no label**.
+  of the node's usual colour (`--secondary` for the current page and external links, `--tertiary` for visited pages and
+  for tags whose tag page has been visited, `--gray` otherwise). It has **no label**.
 - A picture with a transparent background, such as a logo, is shown whole: centred on its visible part and made as big
   as fits inside the ring, so its transparent margin is ignored and nothing is cut off by the circle or diamond. An
   opaque picture, such as a photo, covers the node instead, cropped to its centred square.
