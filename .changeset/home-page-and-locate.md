@@ -1,5 +1,5 @@
 ---
-"@quartz-community/graph": minor
+"quartz-dandelion": minor
 ---
 
 - **The home button goes to the home page.** New `homePage` option (a slug, `"index"` by default): the home button now highlights that page and brings it into view, zoomed back, instead of the current page. It does nothing while the home page isn't in the graph.

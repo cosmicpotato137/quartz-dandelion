@@ -1,5 +1,5 @@
 ---
-"@quartz-community/graph": major
+"quartz-dandelion": major
 ---
 
 Match Obsidian's graph view settings and physics. `localGraph` and `globalGraph` each take `display` (`arrows`, `textFadeThreshold`, `nodeSize`, `linkThickness`) and `forces` (`centreForce`, `repelForce`, `linkForce`, `linkDistance`) groups, with the same scales and defaults as Obsidian's sliders. The centre force now pulls nodes towards the middle instead of only recentring the graph, and the view zooms to fit the graph while it settles.

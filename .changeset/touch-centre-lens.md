@@ -1,5 +1,5 @@
 ---
-"@quartz-community/graph": minor
+"quartz-dandelion": minor
 ---
 
 - **Touch screens get the desktop lens, held at the centre.** The `scroll` lens (the default on touch screens) now behaves as if the mouse were resting in the middle of the canvas: the graph is fitted and magnified exactly as the `focus` lens shows it there, instead of the old larger-than-the-canvas layout under a `tanh` lens. Dragging moves the graph underneath the lens, with momentum, so nodes slide in and out of it, and stops once the graph's edge reaches the centre. Nodes dragged past the inset keep shrinking out of sight rather than piling up on the rim.

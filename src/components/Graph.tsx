@@ -22,101 +22,117 @@ export type { GraphDisplayOptions, GraphForceOptions };
 export { mergeGraphConfig };
 
 /**
- * Every graph navigates by clicks and taps. A click (or tap) on a node highlights it and its
- * neighbours, and a click on it again opens it; a click on one of its highlighted neighbours
- * highlights that one instead, and a click anywhere else only clears the highlight. Clicking a
- * node's label does the same as clicking the node. Pointing at a node highlights nothing. On a
- * touch screen (the "scroll" lens) a tapped node is also brought into the lens, and with nothing
- * highlighted, a tap on empty space brings that spot in.
+ * Every graph navigates by clicks and taps. With `focusNodes`, a click (or tap) on a node
+ * highlights it and its neighbours and dims the rest, and a click on it again opens it; a click on
+ * one of its highlighted neighbours highlights that one instead, and a click anywhere else only
+ * clears the highlight. Without, a click on a node opens it straight away. Clicking a node's label
+ * does the same as clicking the node. Pointing at a node highlights nothing. On a touch screen (the
+ * `"fixed"` lens) a tapped node is also brought into the lens, and with nothing highlighted, a tap
+ * on empty space brings that spot in.
+ *
+ * Each option's comment ends with its range, where it has one (the values the graph accepts;
+ * others are clamped to it), and its default. A default given as "local X, global Y" differs
+ * between the local and the global graph.
  */
 export interface D3Config {
   /**
-   * Let a mouse move nodes around, under the "focus" lens; dragging a node highlights it. Always
+   * Let a mouse move nodes around by clicking and dragging them, under the `"follow"` lens. Always
    * off on touch screens: a finger (or pen) never moves a node. Unrelated to scrolling a graph on a
-   * touch screen by touch and drag, which always works, on the local and global graph alike.
+   * touch screen by touch and drag, which always works (default: local false, global true).
    */
   drag: boolean;
   /**
    * Zoom the graph in and out with the mouse wheel (or a trackpad pinch) round the pointer, and by
    * pinching with two fingers on a touch screen, between `maxZoomOut` and `maxZoomIn`. The lens
-   * still magnifies the graph as zoomed. Defaults to false for the local graph and true for the
-   * global graph.
+   * still magnifies the graph as zoomed (default: local false, global true).
    */
   zoom: boolean;
   /**
-   * With `zoom`, how far in the graph can be zoomed, as a percentage of the size it is first
-   * drawn at (at least 100). Defaults to 400.
+   * With `zoom`, how far in the graph can be zoomed, as a percentage of the size it is first drawn
+   * at (range: 100 to 1600; default: 400).
    */
   maxZoomIn?: number;
   /**
-   * With `zoom`, how far out the graph can be zoomed, as a percentage of the size it is first
-   * drawn at (1 to 100). Defaults to 25.
+   * With `zoom`, how far out the graph can be zoomed, as a percentage of the size it is first drawn
+   * at (range: 1 to 100; default: 25).
    */
   maxZoomOut?: number;
   /**
    * Show a button on the graph that highlights `homePage` and brings it back into view, zoomed as
    * the graph first was. Does nothing while the home page isn't in the graph (a local graph far
-   * from it). Defaults to false for the local graph and true for the global graph.
+   * from it) (default: local false, global true).
    */
   homeButton?: boolean;
   /**
-   * The page the home button goes to, as a slug: `"index"` (the default) is the site's home page,
-   * `"notes/start"` the page at `notes/start.md`. A leading slash and a `.md` ending are ignored.
+   * The page the home button goes to, as a slug: `"index"` is the site's home page, `"notes/start"`
+   * the page at `notes/start.md`. A leading slash and a `.md` ending are ignored (default:
+   * `"index"`).
    */
   homePage?: string;
   /**
    * Show a button on the graph that highlights the current page and centres the view on it,
-   * keeping the zoom as it is. Defaults to false for the local graph and true for the global
-   * graph.
+   * keeping the zoom as it is (default: local false, global true).
    */
   locateButton?: boolean;
   /**
-   * Highlight the current page as soon as the graph is drawn, as the home button does, as if it
-   * had been clicked, and on a touch screen also bring it to the centre. Defaults to false for the
-   * local graph and true for the global graph.
+   * Highlight the current page as soon as the graph opens, as the home button does, and on a touch
+   * screen also bring it to the centre (default: local false, global true).
    */
-  focusCurrent?: boolean;
-  depth: number;
-  /** How spread out the graph is under the lens (1 = default). */
-  scale: number;
-  fontSize: number;
-  removeTags: string[];
+  focusCurrentOnOpen?: boolean;
   /**
-   * Show a node for each tag, linked to the pages tagged with it. Defaults to true. A tag page's
-   * graph always shows its tag, linked to the pages the tag page lists (and the tag index's graph
-   * every tag), whether this is on, the tag is in `removeTags` or tags are hidden by `tagToggle`.
+   * How many links away from the current page to show (-1 = every page; range: -1 or more;
+   * default: local 1, global -1).
+   */
+  depth: number;
+  /**
+   * How spread out the graph is under the lens: above 1 spreads it out, below 1 packs it in (range:
+   * 0.1 to 3; default: 1).
+   */
+  scale: number;
+  /** Label size, as a multiple of 15px (range: 0.2 to 2; default: 1). */
+  fontSize: number;
+  /**
+   * Show a node for each tag, linked to the pages tagged with it. A tag page's graph always shows
+   * its tag, linked to the pages the tag page lists (and the tag index's graph every tag), whether
+   * this is on or tags are hidden by `tagToggle` (default: true).
    */
   showTags: boolean;
   /**
    * Show a button on the graph that hides tag nodes and recomputes the graph without them. The
    * choice is shared by every graph on the site and remembered between visits; tags show until a
-   * visitor hides them. Ignored when `showTags` is off.
+   * visitor hides them. Ignored when `showTags` is off. On a tag page, its tag is always shown
+   * (default: true).
    */
   tagToggle: boolean;
-  /** Show a node for each external (http/https) link. */
+  /**
+   * Show a node, drawn as a diamond, for each external (http/https) link (default: true).
+   */
   showExternalLinks: boolean;
   /**
    * Draw a node as an image when a page links to it with an image inside the link, as in
    * `[![](cover.png)](Other Page)` or `[![logo](logo.svg)](https://example.com)`. The node shows the
    * image in a ring of its usual colour instead of a label under it. The first link found wins
    * when several give one node an image. External images need CORS headers to be drawn; any image
-   * that can't be loaded leaves its node as it was. Defaults to true.
+   * that can't be loaded leaves its node as it was (default: true).
    */
   showLinkImages?: boolean;
   /**
-   * While a node is highlighted, dim everything that isn't linked to it. Defaults to false for the
-   * local graph and true for the global graph.
+   * Whether nodes can be focused. On, a click (or tap) on a node highlights it and its neighbours
+   * and dims everything not linked to it, and a second click opens it. Off, a click opens it
+   * straight away. Graphs drawn through the scripting API always focus (default: local false,
+   * global true).
    */
-  focusOnHover?: boolean;
+  focusNodes?: boolean;
   /**
-   * Width of the graph canvas: a number of pixels or any CSS length ("100%", "40rem", "90vw").
-   * Defaults to the full width of the sidebar, up to 24rem, for the local graph, and
-   * `min(80vw, 80vh)` for the global graph.
+   * Width of the graph canvas: a number of pixels or any CSS length ("400px", "100%", "40rem",
+   * "90vw") (default: local the full width of the sidebar, up to 24rem; global `min(80vw, 80vh)`,
+   * `min(90vw, 80vh)` on narrow screens).
    */
   width?: number | string;
   /**
-   * Height of the graph canvas: a number of pixels or any CSS length. Defaults to the same as the
-   * width (a square) for both graphs. A local height set alone keeps the full sidebar width.
+   * Height of the graph canvas: a number of pixels or any CSS length ("400px", "100%", "40rem",
+   * "90vh"). A local height set alone keeps the full sidebar width (default: the same as the
+   * width, a square, for both graphs).
    */
   height?: number | string;
   display: GraphDisplayOptions;
@@ -126,7 +142,9 @@ export interface D3Config {
 export type PartialD3Config = GraphSettingsOverrides<D3Config>;
 
 export interface GraphOptions {
+  /** The graph in the sidebar, of the pages round the current one. */
   localGraph?: PartialD3Config;
+  /** The graph of every page, opened from the local graph's button or with Ctrl/Cmd + G. */
   globalGraph?: PartialD3Config;
 }
 
@@ -138,7 +156,7 @@ const localGraphDefaults: D3Config = {
   homeButton: false,
   homePage: "index",
   locateButton: false,
-  focusCurrent: false,
+  focusCurrentOnOpen: false,
   depth: 1,
   scale: 1,
   fontSize: 1,
@@ -146,8 +164,7 @@ const localGraphDefaults: D3Config = {
   tagToggle: true,
   showExternalLinks: true,
   showLinkImages: true,
-  removeTags: [],
-  focusOnHover: false,
+  focusNodes: false,
   display: defaultDisplayOptions,
   forces: defaultForceOptions,
 };
@@ -160,12 +177,11 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     ...localGraphDefaults,
     drag: true,
     depth: -1,
-    removeTags: ["#"],
-    focusOnHover: true,
+    focusNodes: true,
     zoom: true,
     homeButton: true,
     locateButton: true,
-    focusCurrent: true,
+    focusCurrentOnOpen: true,
     display: globalDisplayOptions,
     forces: globalForceOptions,
   },

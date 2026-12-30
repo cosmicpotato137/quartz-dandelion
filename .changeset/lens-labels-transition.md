@@ -1,5 +1,5 @@
 ---
-"@quartz-community/graph": minor
+"quartz-dandelion": minor
 ---
 
 - **Hiding tags removes them entirely.** That covers tag pages that exist as content, links to them from page text, and the tag index, not just the links from a page's tags. The page you're on is always kept.

@@ -1,5 +1,5 @@
 ---
-"@quartz-community/graph": minor
+"quartz-dandelion": minor
 ---
 
 - **Dragging pulls linked nodes along.** A dragged node's neighbours still gather around it, but its links to the rest of the graph now stay springs instead of going slack, so nodes further out follow too. Before, dragging split the physics in two the way hovering does, so only direct neighbours moved.

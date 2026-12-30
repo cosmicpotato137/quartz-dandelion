@@ -9,28 +9,20 @@ import {
 import { parseRgb } from "./color";
 import { imageLayerSize, loadImage, renderImageLayer } from "./images";
 import { buildLabelAtlas } from "./labels";
-import {
-  buildGraphModel,
-  createSimulation,
-  pulledLinkDistance,
-  planRings,
-  ringSlots,
-  settleFactor,
-  validScale,
-} from "./layout";
+import { buildGraphModel, createSimulation, settleFactor, validScale } from "./layout";
 import { clamp, easeFactor, lerp, smoothstep } from "./math";
 import {
   defaultDisplayOptions,
   defaultForceOptions,
+  displayRanges,
+  forceRanges,
   repelStrength,
   sliderToStrength,
 } from "./obsidian";
 import {
   clampCentre,
   distanceOutside,
-  effectiveMargin,
   focusKeepFraction,
-  goneScale,
   keepBox,
   lensStrength,
   project,
@@ -48,7 +40,6 @@ import {
   labelScale,
   layoutNodeScale,
   projectNodes,
-  pullWeights,
   stepHighlight,
 } from "./scene";
 import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } from "./shared";
@@ -61,14 +52,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
   // Limits on how far the layout is scaled to fit the canvas (Obsidian's zoom range).
   var MIN_ZOOM = 1 / 128;
   var MAX_ZOOM = 8;
-  // Link pull: rest lengths are only updated once one moves by this fraction of the link distance,
-  // and each update warms the simulation to at least this alpha so the springs can follow.
-  var PULL_TOLERANCE = 0.01;
-  var PULL_ALPHA = 0.1;
   // How warm a director's `spacing` change makes the physics, so the layout grows or shrinks to it.
   var SPACING_ALPHA = 0.3;
-  // Hover pulls the hovered node's links in this much harder than merely passing close to a node.
-  var HOVER_PULL_FACTOR = 1.8;
   // While a node is hovered, nodes revealed during the hover are kept where the lens draws them at
   // least this many times their plain size, so none is squeezed against the edge and hidden.
   var KEEP_SCALE = 1;
@@ -345,58 +330,66 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // always off on touch screens. It has nothing to do with scrolling the scroll lens by touch
       // and drag, which always works.
       var enableDrag = config.drag;
-      // Every graph navigates by clicks and taps: only a click (or tap) highlights a node, pinning
-      // it and simulating its neighbourhood apart from the rest, and a click on it again opens it.
-      // A click on one of its highlighted neighbours highlights that one instead, and a click
-      // anywhere else only clears the highlight. Pointing at a node highlights nothing. On the
-      // scroll lens a selected node is also brought into the lens, and with nothing highlighted, a
-      // tap on empty space brings that spot in.
-      var scale = numberOr(config.scale, 1);
-      var fontSize = numberOr(config.fontSize, 0.6);
-      var focusOnHover = !!config.focusOnHover;
+      // Every graph navigates by clicks and taps. With `focusNodes`, only a click (or tap)
+      // highlights a node, pinning it and simulating its neighbourhood apart from the rest, and a
+      // click on it again opens it. A click on one of its highlighted neighbours highlights that one
+      // instead, and a click anywhere else only clears the highlight. Without, a click on a node
+      // opens it at once. Pointing at a node highlights nothing. On the scroll lens a selected node
+      // is also brought into the lens, and with nothing highlighted, a tap on empty space brings
+      // that spot in. A directed graph always focuses: its director follows what is selected.
+      var focusNodes = directed || config.focusNodes === true;
+      var scale = clamp(numberOr(config.scale, 1), 0.1, 3);
+      var fontSize = clamp(numberOr(config.fontSize, 1), 0.2, 2);
       // Zooming (the mouse wheel or a trackpad pinch round the pointer, a two-finger pinch on a
       // touch screen), from `maxZoomOut` to `maxZoomIn` percent of the size the graph is first
       // drawn at. A directed graph zooms only once its director allows it (see `allowZoom`).
       var zoomOption = config.zoom === true;
       var zoomEnabled = zoomOption && (!directed || director.zoom === true);
       var zoomMin = clamp(numberOr(config.maxZoomOut, 25), 1, 100) / 100;
-      var zoomMax = clamp(numberOr(config.maxZoomIn, 400), 100, 10000) / 100;
+      var zoomMax = clamp(numberOr(config.maxZoomIn, 400), 100, 1600) / 100;
       // The page's own graphs can have a button that goes to the home page, one that goes back
       // to the current page, and can start with the current page highlighted (see goToPage). A
       // directed graph's director decides such things.
       var showHomeButton = !directed && config.homeButton === true;
       var showLocateButton = !directed && config.locateButton === true;
-      var focusCurrentPage = !directed && config.focusCurrent === true;
+      var focusCurrentPage = !directed && config.focusCurrentOnOpen === true;
       // The home page's node ID, as the graph names pages ("index" for the site's home page).
       var homeId = typeof config.homePage === "string" ? config.homePage.trim() : "";
       homeId = simplifySlug(homeId.replace(/^\/+/, "").replace(/\.md$/i, ""));
       if (homeId === "") homeId = "index";
 
-      // Display and force settings, falling back to the defaults for missing or mistyped values.
-      function displayNumber(name, min = -Infinity, max = Infinity) {
-        return clamp(numberOr(display[name], defaultDisplayOptions[name]), min, max);
+      // Display and force settings, falling back to the defaults for missing or mistyped values,
+      // and clamped to their ranges (see displayRanges and forceRanges in obsidian.ts).
+      function inRange(value, range) {
+        return range ? clamp(value, range[0], range[1]) : value;
+      }
+      function displayNumber(name) {
+        return inRange(numberOr(display[name], defaultDisplayOptions[name]), displayRanges[name]);
       }
       function displayBool(name) {
         return typeof display[name] === "boolean" ? display[name] : defaultDisplayOptions[name];
       }
       function forceNumber(name) {
-        return numberOr(forces[name], defaultForceOptions[name]);
+        return inRange(numberOr(forces[name], defaultForceOptions[name]), forceRanges[name]);
       }
 
+      // `graphStyle`: the membrane, with cells or as smooth goo, or plain lines ("none").
+      var graphStyle =
+        display.graphStyle === "cells" ||
+        display.graphStyle === "goo" ||
+        display.graphStyle === "none"
+          ? display.graphStyle
+          : defaultDisplayOptions.graphStyle;
       var sceneOptions = {
-        organic: displayBool("organic"),
-        organicStyle:
-          display.organicStyle === "goo" || display.organicStyle === "cells"
-            ? display.organicStyle
-            : defaultDisplayOptions.organicStyle,
-        cellSize: displayNumber("cellSize", 0, 60),
-        organicBlend: displayNumber("organicBlend", 0.05, 10),
-        organicGlow: displayNumber("organicGlow", 0, 1),
-        linkThickness: displayNumber("linkThickness", 0),
+        organic: graphStyle !== "none",
+        organicStyle: graphStyle === "goo" ? "goo" : "cells",
+        cellSize: displayNumber("cellSize"),
+        organicBlend: displayNumber("organicBlend"),
+        organicGlow: displayNumber("organicGlow"),
+        linkThickness: displayNumber("linkThickness"),
         arrows: displayBool("arrows"),
         textFadeThreshold: displayNumber("textFadeThreshold"),
-        focusOnHover: focusOnHover,
-        labelBackground: displayNumber("labelBackground", 0, 1),
+        labelBackground: displayNumber("labelBackground"),
       };
 
       // Labels are rasterised with the body font, so start loading it alongside the data.
@@ -443,10 +436,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         showTags: !!config.showTags,
         // Hidden tags are gone entirely: tag pages and links to them too, not just tag links.
         hideTags: hideTags,
-        removeTags: config.removeTags || [],
-        nodeSize: displayNumber("nodeSize", 0),
+        nodeSize: displayNumber("nodeSize"),
         linkImages: linkImagesRaw,
-        imageSize: displayNumber("imageSize", 0.5, 5),
+        imageSize: displayNumber("imageSize"),
       });
       var simById = new Map();
       for (var si = 0; si < fullModel.nodes.length; si++) {
@@ -585,56 +577,48 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         if (canToggleTags) addTagToggle(controls, hideTags);
       }
 
+      // `lensMode`: "follow" is the focus lens, "fixed" the scroll lens, and "auto" picks by device.
       var lensMode =
-        display.lens === "focus" || display.lens === "scroll"
-          ? display.lens
-          : window.matchMedia && window.matchMedia("(pointer: coarse)").matches
+        display.lensMode === "follow"
+          ? "focus"
+          : display.lensMode === "fixed"
             ? "scroll"
-            : "focus";
+            : window.matchMedia && window.matchMedia("(pointer: coarse)").matches
+              ? "scroll"
+              : "focus";
       // How much the lens magnifies at its centre: the graph's `lensMagnification`, unless a
       // director has it magnify by another amount (see `magnify` in the handle).
-      var baseMagnification = displayNumber("lensMagnification", 1, 16);
+      var baseMagnification = displayNumber("lensMagnification");
       var magnification = baseMagnification;
-      var lensReach = displayNumber("lensReach", 0);
-      var lensPull = displayNumber("lensPull", 0, 0.9);
+      var lensReach = displayNumber("lensReach");
+      var lensPull = displayNumber("lensPull");
       // The pull with the mouse right on the canvas edge, where it hands over to the lens.
       var edgePull = lensReach > 0 ? 1 - lensPull : 1;
       // Milliseconds the lens takes to blend between the pull outside and the lens inside.
-      var lensTransition = displayNumber("lensTransition", 0);
-      // Scroll lens: the least on-screen gap between the neighbours spread round the node in the
-      // lens; 0 leaves them to the physics.
-      var lensSpread = displayNumber("lensSpread", 0, 200);
+      var lensTransition = displayNumber("lensTransition");
       // The least room the fit leaves each node, in pixels (see leastScale): a graph that would be
       // drawn tighter overflows the canvas instead. 0 always fits.
-      var nodeSpacing = displayNumber("nodeSpacing", 0, 1000);
+      var nodeSpacing = displayNumber("nodeSpacing");
       // Focus lens: pixels from the canvas edge at which the mouse starts moving the view over a
       // graph bigger than the canvas; 0 never moves it.
-      var lensEdgePan = displayNumber("lensEdgePan", 0, 1000);
+      var lensEdgePan = displayNumber("lensEdgePan");
       // Milliseconds the highlight (and the dimming and labels that go with it) takes to fade in or
       // out; 0 switches at once.
-      var hoverFade = displayNumber("hoverFade", 0);
+      var hoverFade = displayNumber("hoverFade");
       // Scroll lens: how far the graph moves at the centre per pixel a finger drags it.
-      var scrollSpeed = displayNumber("scrollSpeed", 0.1, 10);
-      // While a node is hovered, the rest of the graph moves for `restHold` ms and the hovered
-      // node's neighbourhood for `focusHold` ms, then each eases to a stop over `settleFade` ms.
-      var restHold = Math.max(0, forceNumber("hoverRestHold"));
-      var focusHold = Math.max(0, forceNumber("hoverFocusHold"));
-      var settleFade = Math.max(0, forceNumber("hoverSettleFade"));
+      var scrollSpeed = displayNumber("scrollSpeed");
       // Each run of the physics (from whatever last set it going; see restartRun) is brought to a
       // stop `stopAfter` ms in, or once the energy of the hovered neighbourhood, or of the rest,
-      // has fallen below `stopEnergy` of the most it has had in the run, each group on its own.
-      var stopAfter = Math.max(0, forceNumber("stopAfter")) * 1000;
-      var stopEnergy = clamp(forceNumber("stopEnergy"), 0, 100) / 100;
-      var linkPull = displayNumber("lensLinkPull", 0, 0.9);
-      var linkPullRadius = displayNumber("lensLinkPullRadius", 0);
-      var hoverLinkPull = Math.min(0.9, linkPull * HOVER_PULL_FACTOR);
-      var lensInset = displayNumber("lensInset", 0, Math.min(width, height) / 3);
-      var lensEffect = {
-        hideScale: displayNumber("lensHideScale", 0, 1),
-        labelRadius: displayNumber("lensLabelRadius", 0),
-      };
-      // Fraction of the way the lens moves towards its target each frame (at 60 fps).
-      var lensEase = 1 - displayNumber("lensSmoothing", 0, 0.95);
+      // has fallen below `stopEnergy` of the most it has had in the run, each group on its own,
+      // easing to a stop over `settleFade` ms.
+      var settleFade = forceNumber("simulationStopTime");
+      var stopAfter = forceNumber("stopAfter") * 1000;
+      var stopEnergy = forceNumber("stopEnergy") / 100;
+      var lensInset = Math.min(displayNumber("lensInset"), Math.min(width, height) / 3);
+      var lensEffect = { hideScale: displayNumber("lensHideScale") };
+      // Fraction of the way the lens moves towards its target each frame (at 60 fps): what
+      // `lensSmoothing` (a percentage) leaves of the way to go.
+      var lensEase = 1 - displayNumber("lensSmoothing") / 100;
       // Nodes revealed during a hover are kept within this fraction of the way from the lens centre
       // to the canvas margin (see keepBox). Follows `magnification`.
       var keepFraction = focusKeepFraction(magnification, KEEP_SCALE);
@@ -656,7 +640,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         dpr,
         renderer.maxTextureSize,
         labelScale(magnification * layoutNodeScale(2)),
-        displayNumber("labelWidth", 0) * fontPx,
+        displayNumber("labelWidth") * fontPx,
       );
       renderer.setLabelAtlas(atlas.canvas);
 
@@ -676,7 +660,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         var hollow = node.tag || node.external;
         var renderNode = {
           sim: node,
-          screen: { x: 0, y: 0, scale: 1, visibility: 0, labelRange: 1 },
+          screen: { x: 0, y: 0, scale: 1, visibility: 0 },
           shape: node.external ? SHAPE_DIAMOND : SHAPE_DISC,
           // Which theme colour the node is (see paint): the current page and external links the
           // secondary colour, visited pages the tertiary, and the rest grey. A tag counts as visited
@@ -781,19 +765,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           return isInPlay(l.source.sim.id) && isInPlay(l.target.sim.id);
         });
       }
-      // The physics over what is in play, its link force, the rest lengths that force is using (by
-      // link index), and whether every one is the plain link distance, as it is with no pull.
-      var simulation, linkSpring, restLengths, nextRestLengths, restAtBase;
+      // The physics over what is in play, and its link force.
+      var simulation, linkSpring;
       function startSimulation() {
         simulation = createSimulation(d3, model, simulationForces);
         // Ticks are driven from the animation loop below, so layout and drawing share one frame.
         simulation.stop();
         linkSpring = simulation.force("link");
-        restLengths = model.links.map(function () {
-          return baseLinkDistance;
-        });
-        nextRestLengths = restLengths.slice();
-        restAtBase = true;
         // A new simulation holds nothing still: work the simulated window out afresh.
         simWindow = null;
         simWindowStale = true;
@@ -818,8 +796,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // below 1 so the lens contracts the graph towards the mouse, from nothing `lensReach` pixels
       // away to `lensPull` at the edge (`lens.magnification`, eased towards `pullTarget`). Inside,
       // it's `magnification`. `inside` runs from 0 to 1 over `lensTransition` ms as the mouse
-      // crosses the edge, and its eased value crossfades the two (`lens.mix.amount`); link pulls
-      // follow it too.
+      // crosses the edge, and its eased value crossfades the two (`lens.mix.amount`).
       var lensTarget = [width / 2, height / 2];
       var pullTarget = 1;
       // A director's `magnify` easing the magnification from one amount to another: how far it has
@@ -827,14 +804,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var zoom = null;
       var inside = lensMode === "focus" ? 0 : 1;
       var insideTarget = inside;
-      // Links near the lens get shorter rest lengths, more the closer the lens is to either end.
-      var pullWeightMap = new Map();
-      // Set whenever nodes or the lens may have moved, so the pull weights need recomputing.
-      var pullStale = true;
-      // Set when something other than the physics' own motion has moved the lens, the view or the
-      // hovered group since the pull was last worked out: only then does a change in the pull wake
-      // the physics (see updateLinkPull).
-      var pullStirred = true;
       var fit = { k: 1, x: width / 2, y: height / 2 };
       var firstFrame = true;
       // Scroll lens: the world point at the centre. Null follows the middle of the graph, as the
@@ -1115,26 +1084,17 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         if (zoom) {
           zoom.t = firstFrame ? 1 : approach(zoom.t, 1, dt / zoom.ms);
           setMagnification(lerp(zoom.from, zoom.to, smoothstep(0, 1, zoom.t)));
-          if (zoom.t >= 1) {
-            zoom = null;
-            // Neighbours spread by the scroll lens are spaced for the magnification.
-            if (spread) respread();
-          }
+          if (zoom.t >= 1) zoom = null;
           moved = true;
-          pullStirred = true;
         }
         var zoomed = stepZoom(dt);
-        if (zoomed) {
-          moved = true;
-          pullStirred = true;
-        }
+        if (zoomed) moved = true;
         if (firstFrame) {
           followView();
           var first = targetFit();
           setFit(first.k, first.x, first.y);
           fitBase = first.base;
           moved = true;
-          pullStirred = true;
         } else if (lensMode === "scroll") {
           // A selecting tap eases its target to the centre, and keeps a node there while the
           // physics moves it; the next touch lets go.
@@ -1144,21 +1104,16 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             var fx = lerp(from[0], to[0], e);
             var fy = lerp(from[1], to[1], e);
             scrollFocus = [fx, fy];
-            // Easing there is the tap's doing; keeping a node there once reached, the physics'.
-            if (!panTarget.reached) pullStirred = true;
             if (Math.hypot(to[0] - fx, to[1] - fy) * fit.k * magnification < 0.5) {
               // Reached: a node is followed until the next touch.
               scrollFocus = panTarget.release ? null : to;
               if (!panTarget.hold) panTarget = null;
-              else panTarget.reached = true;
             }
           }
           // The scale follows the fit, but not while a node is highlighted, as on the focus lens,
-          // so its neighbourhood gathering round it doesn't zoom the graph out; nor while
-          // neighbours are spread, whose rings, sized in layout pixels, would zoom the graph out
-          // and themselves further apart without end. The centre tracks the focus exactly, so
-          // dragging never lags.
-          var kb = spread || physicsHovered() ? fitBase : lerp(fitBase, targetFit().base, ease);
+          // so its neighbourhood gathering round it doesn't zoom the graph out. The centre tracks
+          // the focus exactly, so dragging never lags.
+          var kb = physicsHovered() ? fitBase : lerp(fitBase, targetFit().base, ease);
           fitBase = kb;
           var ks = zoomedScale(kb);
           // Zooming round a point (the fingers pinching) moves the focus to keep it there.
@@ -1177,7 +1132,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // goes along, as it is held under the pointer). The view follows it exactly, so it never
           // lags behind the mouse.
           var panned = edgePan(dt, held, bounds);
-          if (panned) pullStirred = true;
           // A followed node (the home button's) moves the view even while its scale is held.
           var following = followView();
           var target = targetFit(bounds);
@@ -1223,7 +1177,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             pm !== lens.magnification
           ) {
             moved = true;
-            pullStirred = true;
           }
           lens.cx = lx;
           lens.cy = ly;
@@ -1285,7 +1238,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         var perPixel = scrollSpeed / (fit.k * magnification);
         var next = [scrollFocus[0] - dx * perPixel, scrollFocus[1] - dy * perPixel];
         scrollFocus = clampFocus(next);
-        pullStirred = true;
         if (scrollFocus[0] !== next[0]) velocity[0] = 0;
         if (scrollFocus[1] !== next[1]) velocity[1] = 0;
       }
@@ -1317,11 +1269,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var pinned = null;
       // The hovered node and its direct neighbours, from applyHover; empty when nothing is hovered.
       var activeIds = new Set();
-      // Scroll lens: how the hovered node's neighbours are spread round it: each one's place
-      // (ringSlots) and the rings' radii in layout pixels, and in world units as the fit was when it
-      // was planned (the fit's scale is held while they are spread, so that stays true).
-      // Null when nothing is hovered or the neighbours are left to the physics.
-      var spread = null;
       // Where the mouse last was over the canvas, in canvas pixels; null once it leaves.
       var mousePoint = null;
       // The world point the hovered group is pulled towards: where the hovered node was when the
@@ -1361,7 +1308,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           hovered && isFinite(hovered.sim.x) && isFinite(hovered.sim.y)
             ? [hovered.sim.x, hovered.sim.y]
             : null;
-        respread();
         syncPhysics();
         warm(0.2);
         invalidate();
@@ -1386,9 +1332,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // A run of the physics: from whatever last set it going (the graph loading, a hover beginning
       // or ending, a drag moving a node, nodes coming into play, the physics being woken) until it
       // is brought to a stop `stopAfter` ms in, or once its energy has fallen below `stopEnergy` of
-      // its peak. When it began (performance.now() time; a hover or drag also settles from then,
-      // see hoverRestHold and hoverFocusHold), the peak energy so far of the hovered neighbourhood
-      // [0] and of the rest [1], and when each fell below `stopEnergy` of it (Infinity: not yet).
+      // its peak. When it began (performance.now() time), the peak energy so far of the hovered
+      // neighbourhood [0] and of the rest [1], and when each fell below `stopEnergy` of it
+      // (Infinity: not yet).
       // During a hover or drag the physics is kept warmer than any later waking raises it to, so
       // only syncPhysics (the hover or drag changing) or a drag moving its node starts a new run.
       var runStart = performance.now();
@@ -1471,7 +1417,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         if (lensMode === "scroll" && newHoveredId !== null && !scrollFocus) {
           scrollFocus = defaultScrollFocus();
         }
-        respread();
         syncPhysics();
         warm(0.2);
         if (lensMode === "focus")
@@ -1488,9 +1433,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       }
 
       // The cursor over render node `n` (or nothing): a pointer if clicking does something with
-      // it, which is selecting it, or opening it once it is selected (unless it can't be opened).
+      // it, which is selecting it (with `focusNodes`), or opening it (once it is selected, with
+      // `focusNodes`), unless it can't be opened.
       function cursorFor(n) {
-        return n && (n.sim.id !== hoveredNodeId || canOpen(n.sim.id)) ? "pointer" : "";
+        if (!n) return "";
+        var selects = focusNodes && n.sim.id !== hoveredNodeId;
+        return selects || canOpen(n.sim.id) ? "pointer" : "";
       }
 
       function openNode(n) {
@@ -1543,8 +1491,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         var hit = pickNode(p);
         // Focus lens: while a node is highlighted, a press anywhere but on a highlighted node
         // (empty space, or a node that isn't highlighted) only clears the highlight. It neither
-        // highlights, drags nor opens the node under it.
-        var clearsOnly = lensMode === "focus" && offHighlight(hit);
+        // highlights, drags nor opens the node under it. Without `focusNodes`, a press on any node
+        // goes on to drag or open it, so only one on empty space clears the highlight.
+        var clearsOnly =
+          lensMode === "focus" && (focusNodes ? offHighlight(hit) : !hit && hoveredNodeId !== null);
         // Also stops the view following the node held (see goToPage).
         releaseFocus();
         pointer = {
@@ -1574,10 +1524,15 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
               syncPhysics();
               warm(0.3);
             }
-            // A press on a node other than the highlighted one highlights it, and so doesn't open
-            // it when let go (see onPointerUp).
-            if (hit && hit.sim.id !== hoveredNodeId) pointer.selects = true;
-            updateHoverInfo(hit ? hit.sim.id : null);
+            if (focusNodes) {
+              // A press on a node other than the highlighted one highlights it, and so doesn't
+              // open it when let go (see onPointerUp).
+              if (hit && hit.sim.id !== hoveredNodeId) pointer.selects = true;
+              updateHoverInfo(hit ? hit.sim.id : null);
+            } else {
+              // Nothing is highlighted by a press: let go on the node, it opens.
+              updateHoverInfo(null);
+            }
           }
         } else {
           // Scroll lens: a touch lets go of where a tap was taking the view.
@@ -1657,8 +1612,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         if (event.type === "pointerup" && tap) {
           var hit = pickNode(p);
           if (lensMode === "scroll") {
-            if (hit && hit.sim.id === hoveredNodeId) {
-              // The second tap on a selected node opens it.
+            if (hit && (!focusNodes || hit.sim.id === hoveredNodeId)) {
+              // The second tap on a selected node opens it; without `focusNodes`, the first does.
               openNode(hit.sim);
             } else if (offHighlight(hit)) {
               // A tap off the selection and its highlighted neighbours only clears it: it neither
@@ -1688,9 +1643,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
               }
             }
             if (panTarget) velocity = [0, 0];
-          } else if (hit && !selected && hit.sim.id === hoveredNodeId) {
+          } else if (hit && (!focusNodes || (!selected && hit.sim.id === hoveredNodeId))) {
             // Focus lens: a click on the node that was highlighted already opens it. The press
-            // highlighted any other node (see onPointerDown), and the highlight stays.
+            // highlighted any other node (see onPointerDown), and the highlight stays. Without
+            // `focusNodes`, a click on any node opens it.
             openNode(hit.sim);
           }
         }
@@ -1755,7 +1711,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         var span = pinchSpan(pinch.at);
         userZoom = zoomTarget = clamp((pinch.z0 * span) / pinch.d0, zoomMin, zoomMax);
         zoomAnchor = { screen: midpoint(pointer.last, pinch.at), world: pinch.world };
-        pullStirred = true;
         invalidate();
       }
 
@@ -1871,8 +1826,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       document.documentElement.addEventListener("mouseleave", onDocumentMouseLeave);
 
       var scene = createScene();
-      // No label text is drawn outside the label radius around the lens centre.
-      var labelClip = { x: lens.cx, y: lens.cy, radius: lensEffect.labelRadius };
       var sceneInput = {
         nodes: renderNodes,
         links: renderLinks,
@@ -1880,13 +1833,11 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         options: sceneOptions,
         palette: palette,
         bounds: { width: width, height: height, padding: 4 },
-        labelClip: labelClip,
         labelOpacity: 0,
         hoverAmount: 0,
         // On the scroll lens (touch screens), a highlighted neighbourhood's labels come and go
         // with the lens as every label does with nothing highlighted, rather than crowding the
-        // small screen, or showing where the lens has hidden their nodes (or the spread put them
-        // out of sight).
+        // small screen, or showing where the lens has hidden their nodes.
         plainLabels: lensMode === "scroll",
       };
 
@@ -1917,174 +1868,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           ],
           revealedInHover,
         );
-      }
-
-      // Scroll lens: a point `d` layout pixels from the centre along the canvas's shorter side,
-      // where the lens is tightest, as the lens draws it: how far from the centre on screen, and
-      // how much a node there is scaled. screenToLayoutRadius goes back.
-      function alongShortSide(d) {
-        var p =
-          width <= height
-            ? project(lens, lens.cx + d, lens.cy)
-            : project(lens, lens.cx, lens.cy + d);
-        return { radius: Math.hypot(p.x - lens.cx, p.y - lens.cy), scale: p.scale };
-      }
-      function screenToLayoutRadius(r) {
-        var u =
-          width <= height
-            ? unproject(lens, lens.cx + r, lens.cy)
-            : unproject(lens, lens.cx, lens.cy + r);
-        return Math.hypot(u[0] - lens.cx, u[1] - lens.cy);
-      }
-
-      // Scroll lens: spreads the hovered (or selected) node's neighbours round it, so a busy node's
-      // links can each be followed and its neighbours tapped. The node sits at the lens centre, and
-      // its neighbours go on rings round it (planRings), in the order they already sit, with
-      // `lensSpread` pixels clear between them on screen. The first ring is clear of the magnified
-      // node, and further rings follow a gap apart for as long as the lens still draws them in
-      // full. Any left over go on rings further out, out of sight until scrolled to, `lensSpread`
-      // pixels apart wherever they are brought into the lens centre. Null if there is nothing to
-      // spread.
-      function spreadFor(hovered) {
-        if (lensMode !== "scroll" || !(lensSpread > 0) || !hovered) return null;
-        var neighbours = [];
-        var biggest = 0;
-        activeIds.forEach(function (id) {
-          var n = renderById.get(id);
-          if (n && id !== hovered.sim.id) {
-            neighbours.push(n.sim);
-            biggest = Math.max(biggest, n.sim.radius);
-          }
-        });
-        if (neighbours.length === 0) return null;
-        var base = layoutNodeScale(fit.k);
-        // The biggest neighbour's radius and the node's, in layout pixels before the lens.
-        var nr = biggest * base;
-        var hubEdge = hovered.sim.radius * base * magnification;
-        // Three quarters of a gap clear of the magnified node, on screen.
-        var clear = screenToLayoutRadius(hubEdge + 0.75 * lensSpread);
-        var inner = screenToLayoutRadius(
-          hubEdge + 0.75 * lensSpread + nr * alongShortSide(clear).scale,
-        );
-        var reach = lensReachShort();
-        var shownFraction =
-          lensEffect.hideScale > 0 ? focusKeepFraction(magnification, lensEffect.hideScale) : 0.9;
-        var rings = planRings(neighbours.length, {
-          inner: inner,
-          shown: 0.95 * Math.max(keepFraction, shownFraction) * reach,
-          // Where the lens has shrunk them out of sight (see `visibility` in lens.ts), even towards
-          // the corners, where the margin is furthest away.
-          hidden:
-            lensEffect.hideScale > 0
-              ? focusKeepFraction(magnification, goneScale(lensEffect.hideScale)) * lensReachLong()
-              : 0,
-          // At the lens centre, positions and sizes are both magnified, so this leaves a gap.
-          spacing: lensSpread / magnification + 2 * nr,
-          fits: function (r) {
-            var at = alongShortSide(r);
-            return (2 * Math.PI * at.radius) / (lensSpread + 2 * nr * at.scale);
-          },
-          // A gap clear of the ring inside, on screen, as round each ring.
-          next: function (r) {
-            var at = alongShortSide(r);
-            return screenToLayoutRadius(at.radius + lensSpread + 2 * nr * at.scale);
-          },
-        });
-        if (rings.length === 0) return null;
-        return {
-          hub: hovered.sim,
-          slots: ringSlots(
-            hovered.sim,
-            neighbours,
-            rings.map(function (ring) {
-              return ring.count;
-            }),
-          ),
-          radii: rings.map(function (ring) {
-            return ring.radius;
-          }),
-          world: rings.map(function (ring) {
-            return ring.radius / fit.k;
-          }),
-        };
-      }
-
-      // Layout pixels from the centre to the inset margin along the canvas's shorter side.
-      function lensReachShort() {
-        return Math.max(Math.min(width, height) / 2 - effectiveMargin(lens), 1);
-      }
-
-      // Layout pixels from the centre to a corner of the inset margin, the furthest it reaches.
-      function lensReachLong() {
-        var inset = effectiveMargin(lens);
-        return Math.max(Math.hypot(width / 2 - inset, height / 2 - inset), 1);
-      }
-
-      // Plans the spread for what is hovered now, and hands it to the physics.
-      function respread() {
-        spread = spreadFor(physicsHovered());
-        if (spread) simulation.focusRing(spread.hub, spread.slots, spread.world);
-        else simulation.focusRing(null, null, []);
-        pullStale = true;
-        pullStirred = true;
-      }
-
-      // Reads the nodes' `screen` positions, so run it after they are projected.
-      function updateLinkPull() {
-        if (!pullStale) return;
-        pullStale = false;
-        var stirred = pullStirred;
-        pullStirred = false;
-        // While hovering, only the hovered node's links are pulled in, and harder.
-        var amount = physicsHovered() ? hoverLinkPull : linkPull * (lens.mix ? lens.mix.amount : 1);
-        // A spread sets the hovered node's links to its rings' radii instead.
-        var spreading = !!spread && fit.k > 0;
-        // No pull, and none left to undo: every link is already at its plain length.
-        if (amount === 0 && restAtBase && !spreading) return;
-        pullWeightMap.clear();
-        var pullHub = physicsHovered();
-        if (pullHub) {
-          pullWeightMap.set(pullHub.sim.id, 1);
-        } else if (amount > 0) {
-          pullWeights(renderNodes, lens.cx, lens.cy, linkPullRadius, pullWeightMap);
-        }
-        var change = 0;
-        for (var i = 0; i < model.links.length; i++) {
-          var link = model.links[i];
-          var slot = null;
-          if (spreading) {
-            if (link.source === spread.hub) slot = spread.slots.get(link.target.id);
-            else if (link.target === spread.hub) slot = spread.slots.get(link.source.id);
-          }
-          var d = slot
-            ? spread.world[slot.ring]
-            : pulledLinkDistance(
-                baseLinkDistance,
-                amount,
-                pullWeightMap.get(link.source.id) || 0,
-                pullWeightMap.get(link.target.id) || 0,
-              );
-          nextRestLengths[i] = d;
-          change = Math.max(change, Math.abs(d - restLengths[i]));
-        }
-        // Only touch the simulation once a rest length has moved noticeably, so it can cool down
-        // and the graph goes idle while the lens rests.
-        if (!(change > PULL_TOLERANCE * Math.max(baseLinkDistance, 1))) return;
-        var swap = restLengths;
-        restLengths = nextRestLengths;
-        nextRestLengths = swap;
-        restAtBase = amount === 0 && !spreading;
-        // D3 caches rest lengths when they're set, so hand it the new ones.
-        linkSpring.distance(function (_link, index) {
-          return restLengths[index];
-        });
-        // Wake the physics just enough for the springs to follow. Repulsion, centering and
-        // collision then rebalance the layout around the new lengths. Not when only the physics
-        // moved nodes into or out of the pull: the run it is in carries the new lengths, without
-        // being woken, so it cools and stops as it would without the lens. Waking it there would
-        // feed back on itself, every step pulling links in and so waking it again, restarting
-        // stopAfter's clock each time and keeping the graph moving for ever.
-        if (stirred) warm(PULL_ALPHA);
       }
 
       // --- Directing: revealing nodes, a node following the mouse, pinned labels. ---
@@ -2222,7 +2005,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         simulation.alpha(Math.max(alpha, warmth));
         // A node revealed next to the hovered one joins its highlighted neighbourhood.
         activeIds = applyHover(renderNodes, renderLinks, hoveredNodeId);
-        respread();
         syncPhysics();
         invalidate();
       }
@@ -2576,8 +2358,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         n.fx = n.x;
         n.fy = n.y;
         if (!followMoved) return;
-        pullStale = true;
-        pullStirred = true;
         invalidate();
         // Its neighbours in play are pulled along by their links.
         for (var i = 0; i < renderLinks.length; i++) {
@@ -2668,7 +2448,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
          * [width, height] or one number; without one, the canvas itself, so the mouse is always on
          * its edge), as strongly as `options.pull` (0 to 0.9; default the graph's `lensPull`; 0
          * shows the plain fitted graph). Nothing holds the fit meanwhile, not even a hover, so the
-         * whole graph stays fitted to the canvas, and links near the mouse aren't pulled in.
+         * whole graph stays fitted to the canvas.
          */
         lensOutside: function (options) {
           if (!options) {
@@ -2695,14 +2475,17 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           zoom = { from: magnification, to: to, t: 0, ms: ms };
           invalidate();
         },
-        /** Which lens the graph has: "focus" (follows the mouse) or "scroll" (touch screens). */
+        /**
+         * Which lens the graph has: "focus" (follows the mouse; `lensMode` "follow") or "scroll"
+         * (stays at the centre; `lensMode` "fixed", as on touch screens).
+         */
         lensMode: function () {
           return lensMode;
         },
         /**
          * Clears the highlight (a click or tap selection, or a focus). On the scroll lens, also
-         * eases back to the middle of the graph and stops any fling, leaving the plain fitted graph
-         * without a spread.
+         * eases back to the middle of the graph and stops any fling, leaving the plain fitted
+         * graph.
          */
         unfocus: function () {
           heldFocus = false;
@@ -2780,9 +2563,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           simulationForces.linkDistance = baseLinkDistance;
           simulationForces.lengthScale = spacing;
           simulation.lengthScale(spacing);
-          // Every rest length is worked out again from the new link distance (see updateLinkPull).
-          restAtBase = false;
-          pullStale = true;
+          linkSpring.distance(baseLinkDistance);
           warm(SPACING_ALPHA);
           invalidate();
         },
@@ -2806,7 +2587,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         },
       };
 
-      // The home and locate buttons, and the graph opening with `focusCurrent`: highlights page
+      // The home and locate buttons, and the graph opening with `focusCurrentOnOpen`: highlights page
       // `id` as a director's `focus` does (the intro's finale highlights its last page so), and
       // centres the view on it as far as the graph allows (on the scroll lens, followed until the
       // next touch; on the focus lens, until the view is moved or zoomed by hand or the highlight
@@ -2897,11 +2678,11 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         simulation.freeze(still);
       }
 
-      // One loop: step the physics, place everything through the fit and lens, build the frame's
-      // instance buffers and draw them, then update link rest lengths for the next step. Once
-      // nothing moves, fades or waits to be drawn, it sleeps, asking for no frames, until something
-      // that may change the picture wakes it: a pointer on the canvas, the mouse moving the lens, a
-      // director's call, an image loading, a theme change, the canvas coming back on screen.
+      // One loop: step the physics, place everything through the fit and lens, then build the
+      // frame's instance buffers and draw them. Once nothing moves, fades or waits to be drawn, it
+      // sleeps, asking for no frames, until something that may change the picture wakes it: a
+      // pointer on the canvas, the mouse moving the lens, a director's call, an image loading, a
+      // theme change, the canvas coming back on screen.
       var stopAnimation = false;
       var sleeping = false;
       var lastTime = performance.now();
@@ -2960,19 +2741,16 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         // play this frame.
         notifyHovers();
         var viewMoved = stepView(dt);
-        if (viewMoved) {
-          dirty = true;
-          pullStale = true;
-        }
+        if (viewMoved) dirty = true;
         // After the lens has moved, so revealed and followed nodes are placed through the lens they
         // are drawn with.
         applyReveals();
         if (stepReveal(dt)) dirty = true;
         followMouse(dt);
         updateSimWindow();
-        // While hovering or dragging, the rest of the graph and then the hovered group ease to a
-        // stop; each drag move restarts the clock. Once both have, the physics isn't stepped at
-        // all.
+        // While hovering or dragging, the hovered group and the rest of the graph each ease to a
+        // stop by the end of the run; each drag move restarts it. Once both have, the physics isn't
+        // stepped at all.
         if (dragged && pointer) {
           // Re-pin every frame, so the held node sits exactly under the pointer.
           var w = screenToWorld(pointer.last[0], pointer.last[1]);
@@ -2995,24 +2773,13 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         // Each group is also brought to a stop at the end of a run (see restartRun).
         var restRun = runFactor(1, lastTime);
         if (physicsHovered() || dragged) {
-          var elapsed = lastTime - runStart;
-          var focusMotion = Math.min(
-            settleFactor(elapsed, focusHold, settleFade),
-            runFactor(0, lastTime),
-          );
+          var focusMotion = runFactor(0, lastTime);
           // A drag moves the whole graph as one, on the hovered group's schedule.
-          var restMotion = dragged
-            ? focusMotion
-            : Math.min(settleFactor(elapsed, restHold, settleFade), restRun);
+          var restMotion = dragged ? focusMotion : restRun;
           simulation.settle(focusMotion, restMotion);
-          // Settled, but still stepped while a revealed node is out of view or a neighbour out of
-          // its place in the spread, so it is brought there.
+          // Settled, but still stepped while a revealed node is out of view, so it is brought in.
           var tolerance = KEEP_TOLERANCE / Math.max(fit.k, 1e-9);
-          still =
-            focusMotion === 0 &&
-            restMotion === 0 &&
-            !simulation.focusOutOfBounds(tolerance) &&
-            !simulation.focusOffRing(tolerance);
+          still = focusMotion === 0 && restMotion === 0 && !simulation.focusOutOfBounds(tolerance);
         } else {
           simulation.settle(1, restRun);
           if (restRun === 0) {
@@ -3025,7 +2792,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           simulation.tick();
           measureRun(lastTime);
           dirty = true;
-          pullStale = true;
         }
         stepShadowLayout();
         // This step may have cooled the first layout, by a tick or by ending the run.
@@ -3052,14 +2818,11 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
             stepHighlight(renderNodes, renderLinks, fadeStep) || hoverShown !== shownTarget;
           sceneInput.hoveredId = hoveredNodeId;
           sceneInput.hoverAmount = smoothstep(0, 1, hoverShown);
-          labelClip.x = lens.cx;
-          labelClip.y = lens.cy;
           sceneInput.labelOpacity = smoothstep(0, 1, labelsShown);
           buildScene(sceneInput, scene);
           renderer.render(scene);
         }
         if (stopAnimation) return;
-        updateLinkPull();
 
         var busy =
           (onScreen && (dirty || highlightFading)) ||

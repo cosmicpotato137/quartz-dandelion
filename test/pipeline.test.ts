@@ -9,10 +9,6 @@ import {
   focusGroups,
   groupedLinkStrengths,
   partitionedForce,
-  pulledLinkDistance,
-  planRings,
-  ringForce,
-  ringSlots,
   settleFactor,
   settleForce,
   type ContentDetails,
@@ -24,8 +20,6 @@ import {
   distanceOutside,
   focusKeepFraction,
   keepBox,
-  labelClipFeather,
-  labelRange,
   lensStrength,
   project,
   unproject,
@@ -59,7 +53,6 @@ import {
   layoutNodeScale,
   popScale,
   projectNodes,
-  pullWeights,
   stepHighlight,
   type RenderLink,
   type RenderNode,
@@ -113,7 +106,6 @@ describe("buildGraphModel", () => {
       slug: "a",
       depth: -1,
       showTags: true,
-      removeTags: [],
       nodeSize: 1,
     });
     const ids = model.nodes.map((n) => n.id).sort();
@@ -135,7 +127,6 @@ describe("buildGraphModel", () => {
       slug: "b",
       depth: 1,
       showTags: false,
-      removeTags: [],
       nodeSize: 1,
     });
     expect(model.nodes.map((n) => n.id).sort()).toEqual(["a", "b"]);
@@ -149,7 +140,6 @@ describe("buildGraphModel", () => {
       slug: "b",
       depth: 1,
       showTags: true,
-      removeTags: [],
       nodeSize: 1,
     });
     const a = model.nodes.find((n) => n.id === "a")!;
@@ -163,7 +153,6 @@ describe("buildGraphModel", () => {
       externalLinks: {},
       slug: "a",
       depth: -1,
-      removeTags: [],
       nodeSize: 1,
     };
     const withTags = buildGraphModel({ ...input, showTags: true });
@@ -191,7 +180,6 @@ describe("buildGraphModel", () => {
       slug: "a",
       depth: -1,
       showTags: true,
-      removeTags: [],
       nodeSize: 1,
     };
     const shown = buildGraphModel(input);
@@ -220,7 +208,6 @@ describe("buildGraphModel", () => {
       externalLinks: {},
       depth: 1,
       showTags: false,
-      removeTags: [],
       nodeSize: 1,
     };
     const ids = (model: ReturnType<typeof buildGraphModel>) => model.nodes.map((n) => n.id).sort();
@@ -243,24 +230,14 @@ describe("buildGraphModel", () => {
       expect(ids(buildGraphModel({ ...input, slug: "tags/x/y" }))).toEqual(["a", "c", "tags/x/y"]);
     });
 
-    it("keeps a removed tag on its own page", () => {
-      const model = buildGraphModel({
-        ...input,
-        showTags: true,
-        removeTags: ["t"],
-        slug: "tags/t",
-      });
-      expect(ids(model)).toEqual(["a", "tags/t"]);
-    });
-
     it("shows the other tags with tags on, and goes on through their pages", () => {
       const model = buildGraphModel({ ...input, showTags: true, slug: "tags/t", depth: 2 });
       expect(ids(model)).toEqual(["a", "b", "d", "tags/t", "tags/x/y"]);
     });
 
     it("links the tag index to every tag", () => {
-      const model = buildGraphModel({ ...input, slug: "tags/", removeTags: ["x"] });
-      expect(ids(model)).toEqual(["tags/", "tags/t", "tags/x/y", "tags/x/y/z"]);
+      const model = buildGraphModel({ ...input, slug: "tags/" });
+      expect(ids(model)).toEqual(["tags/", "tags/t", "tags/x", "tags/x/y", "tags/x/y/z"]);
       expect(model.nodes.find((n) => n.id === "tags/")!.text).toBe("Tags");
     });
 
@@ -284,7 +261,7 @@ function renderNode(id: string, x: number, y: number, color: RGB, radius = 10): 
   return {
     sim: { id, x, y, radius },
     // Already projected: tests place nodes directly in screen pixels at scale 1.
-    screen: { x, y, scale: 1, visibility: 1, labelRange: 1 },
+    screen: { x, y, scale: 1, visibility: 1 },
     shape: SHAPE_DISC,
     fill: color,
     stroke: color,
@@ -314,7 +291,6 @@ function setup(options: Partial<SceneOptions> = {}): SceneInput {
       linkThickness: 1,
       arrows: false,
       textFadeThreshold: 0,
-      focusOnHover: true,
       ...options,
     },
     palette,
@@ -453,7 +429,7 @@ describe("buildScene", () => {
   });
 
   it("shows connected labels at full opacity, even when node fading would hide them", () => {
-    const input = setup({ focusOnHover: false, textFadeThreshold: 3 });
+    const input = setup({ textFadeThreshold: 3 });
     for (const n of input.nodes) {
       n.screen.scale = 0.1;
       n.screen.visibility = 0;
@@ -470,7 +446,7 @@ describe("buildScene", () => {
   });
 
   it("with plainLabels, draws highlighted labels just as with nothing highlighted", () => {
-    const input = setup({ focusOnHover: false });
+    const input = setup();
     input.plainLabels = true;
     // b, a's neighbour, is small (its label half faded in) and half hidden by the lens.
     input.nodes[1]!.screen.scale = 0.75;
@@ -505,26 +481,8 @@ describe("buildScene", () => {
     expect(labels(buildScene(input)).get(20)).toEqual([1, 12]);
   });
 
-  it("never labels a node outside the label radius, hovered or not", () => {
-    const input = setup();
-    input.nodes[1]!.screen.labelRange = 0; // b, a's neighbour, is out of range
-    input.nodes[0]!.screen.labelRange = 0.5;
-    applyHover(input.nodes, input.links, "a");
-    input.hoveredId = "a";
-    const scene = buildScene(input);
-    // Only the hovered a is labelled, fading with its distance from the lens centre.
-    expect(scene.labels.count).toBe(1);
-    expect(scene.labels.data[8]).toBe(0.5);
-    input.nodes[0]!.screen.labelRange = 0;
-    expect(buildScene(input, scene).labels.count).toBe(0);
-    applyHover(input.nodes, input.links, null);
-    input.hoveredId = null;
-    for (const n of input.nodes) n.screen.labelRange = 0;
-    expect(buildScene(input, scene).labels.count).toBe(0);
-  });
-
   it("puts labels on a box in the background colour, as opaque as asked, growing with them", () => {
-    const input = setup({ focusOnHover: false });
+    const input = setup();
     // Off unless asked for.
     expect(buildScene(input).labelBackground).toEqual([...palette.light, 0]);
     input.options.labelBackground = 0.6;
@@ -566,7 +524,6 @@ describe("buildScene", () => {
     const input = setup();
     const a = input.nodes[0]!;
     a.screen.scale = 0.25; // shrunk away from the lens: no plain label at threshold 0
-    a.screen.labelRange = 0;
     input.labelOpacity = 0;
     // b is hovered, so a, its neighbour, is highlighted.
     applyHover(input.nodes, input.links, "b");
@@ -575,20 +532,14 @@ describe("buildScene", () => {
     a.labelPin = 1;
     const pinned = buildScene(input);
     expect(pinned.labels.count).toBe(1);
-    // Fully opaque (negative: the clip doesn't cut it off), and at least its plain size (12px
-    // high), though the node is drawn small.
-    expect(pinned.labels.data[8]).toBe(-1);
+    // Fully opaque, and at least its plain size (12px high), though the node is drawn small.
+    expect(pinned.labels.data[8]).toBe(1);
     expect(pinned.labels.data[3]).toBe(12);
-    // Not even a clip circle far away from it hides it.
-    input.labelClip = { x: 500, y: 500, radius: 50 };
-    const clipped = buildScene(input);
-    expect(clipped.labels.count).toBe(1);
-    expect(clipped.labels.data[8]).toBe(-1);
     // It fades with the node itself, and with the pin.
     a.screen.visibility = 0.5;
-    expect(buildScene(input).labels.data[8]).toBe(-0.5);
+    expect(buildScene(input).labels.data[8]).toBe(0.5);
     a.labelPin = 0.5;
-    expect(buildScene(input).labels.data[8]).toBe(-0.25);
+    expect(buildScene(input).labels.data[8]).toBe(0.25);
     a.screen.visibility = 0;
     expect(buildScene(input).labels.count).toBe(0);
   });
@@ -600,7 +551,7 @@ describe("buildScene", () => {
     input.labelOpacity = 0;
     const pinAlpha = () => {
       const scene = buildScene(input);
-      return scene.labels.count === 0 ? 0 : -scene.labels.data[8]!;
+      return scene.labels.count === 0 ? 0 : scene.labels.data[8]!;
     };
     expect(pinAlpha()).toBe(1);
     // c is hovered: its neighbourhood is b and c, so a is in the background, and its label fades
@@ -622,24 +573,6 @@ describe("buildScene", () => {
     input.hoveredId = "c";
     a.highlight = 0.5;
     expect(pinAlpha()).toBeCloseTo(0.5);
-  });
-
-  it("hands the renderer a circle to cut label text off at", () => {
-    const input = setup();
-    expect(buildScene(input).labelClip).toEqual([0, 0, 0]);
-    input.labelClip = { x: 40, y: 30, radius: 160 };
-    const scene = buildScene(input);
-    expect(scene.labelClip).toEqual([40, 30, 160]);
-    input.labelClip = { x: 40, y: 30, radius: 0 };
-    expect(buildScene(input, scene).labelClip).toEqual([0, 0, 0]);
-    // A label placed wholly outside the circle isn't drawn, even if its node is inside it: a's
-    // label sits below it, from y = 15 down.
-    input.labelClip = { x: 0, y: -40, radius: 50 };
-    expect(buildScene(input, scene).labels.count).toBe(0);
-    input.labelClip = { x: 0, y: -40, radius: 60 };
-    expect(buildScene(input, scene).labels.count).toBe(1);
-    expect(labelClipFeather(160)).toBe(16);
-    expect(labelClipFeather(20)).toBe(5);
   });
 
   it("fades labels on shrunken nodes and drops nodes that have vanished", () => {
@@ -896,12 +829,6 @@ describe("hover and hit testing", () => {
     input.labelOpacity = 0;
     buildScene(input);
     expect(hitTest(nodes, 18, 20)).toBeNull();
-    // Nor where the label clip cuts the text off.
-    input.labelOpacity = 1;
-    input.labelClip = { x: 0, y: 0, radius: 22 };
-    buildScene(input);
-    expect(hitTest(nodes, 18, 20)).toBeNull();
-    expect(hitTest(nodes, 0, 20)?.sim.id).toBe("a");
   });
 
   it("puts labels over nodes, and later labels over earlier ones, except on the held node", () => {
@@ -1154,16 +1081,6 @@ describe("lens", () => {
     expect(lensStrength(1, 0)).toBe(0);
   });
 
-  it("fades labels out away from the lens centre, and has none past the radius", () => {
-    expect(labelRange(100, 160)).toBe(1);
-    expect(labelRange(112, 160)).toBe(1);
-    expect(labelRange(140, 160)).toBeGreaterThan(0);
-    expect(labelRange(140, 160)).toBeLessThan(1);
-    expect(labelRange(160, 160)).toBe(0);
-    expect(labelRange(200, 160)).toBe(0);
-    expect(labelRange(1e6, 0)).toBe(1);
-  });
-
   it("keeps a moving focus inside the margin", () => {
     expect(clampCentre(lens("focus"), -5, 500)).toEqual([10, H - 10]);
   });
@@ -1171,19 +1088,7 @@ describe("lens", () => {
   it("projects nodes through the fit and the lens", () => {
     const n = renderNode("a", 5, -5, red);
     projectNodes([n], { k: 1, x: W / 2 - 5, y: H / 2 + 5 }, lens("focus"));
-    expect(n.screen).toEqual({ x: W / 2, y: H / 2, scale: 2.5, visibility: 1, labelRange: 1 });
-  });
-
-  it("limits labels to a range around the lens centre", () => {
-    const near = renderNode("near", W / 2 + 20, H / 2, red);
-    const far = renderNode("far", W - 20, H / 2, red);
-    const fit = { k: 1, x: 0, y: 0 };
-    const effect = { hideScale: 0, labelRadius: 100 };
-    projectNodes([near, far], fit, lens("focus"), effect);
-    expect(near.screen.labelRange).toBe(1);
-    expect(far.screen.labelRange).toBe(0);
-    projectNodes([near, far], fit, lens("focus"), { ...effect, labelRadius: 0 });
-    expect(far.screen.labelRange).toBe(1);
+    expect(n.screen).toEqual({ x: W / 2, y: H / 2, scale: 2.5, visibility: 1 });
   });
 
   it("draws a node being revealed only as far as it has faded in, popping if it pops", () => {
@@ -1209,54 +1114,6 @@ describe("lens", () => {
     expect(n.screen.x).toBeCloseTo(W / 2);
     expect(n.screen.scale).toBeCloseTo(2.5 * 0.5);
     expect(layoutNodeScale(100)).toBeCloseTo(Math.SQRT2);
-  });
-});
-
-describe("link pull", () => {
-  it("grows smoothly as the lens nears a node, and is gone past the radius", () => {
-    const n = renderNode("n", 0, 0, red); // radius 10 on screen
-    const at = (x: number) => pullWeights([n], x, 0, 100).get(n.sim.id) ?? 0;
-    expect(at(0)).toBe(1);
-    expect(at(10)).toBe(1); // on its edge
-    expect(at(60)).toBeCloseTo(0.5);
-    expect(at(110)).toBe(0);
-    let previous = 1;
-    for (let x = 10; x <= 110; x += 5) {
-      expect(at(x)).toBeLessThanOrEqual(previous);
-      previous = at(x);
-    }
-    expect(pullWeights([n], 0, 0, 0).size).toBe(0);
-  });
-
-  it("shortens physical rest lengths when either endpoint is near the lens", () => {
-    expect(pulledLinkDistance(250, 0, 1, 0)).toBe(250);
-    expect(pulledLinkDistance(250, 0.5, 1, 0)).toBe(125);
-    expect(pulledLinkDistance(250, 0.5, 0, 1)).toBe(125);
-    expect(pulledLinkDistance(250, 0.5, 0.5, 0)).toBe(187.5);
-    expect(pulledLinkDistance(250, 0.9, 1, 0)).toBeCloseTo(25);
-    expect(pulledLinkDistance(250, 0.5, 0, 0)).toBe(250);
-  });
-
-  it("grows linked nodes as their shorter physical links bring them closer to the lens", () => {
-    const linked = renderNode("linked", 400, 150, red);
-    const l: Lens = {
-      mode: "focus",
-      width: 400,
-      height: 300,
-      margin: 10,
-      cx: 200,
-      cy: 150,
-      magnification: 5,
-    };
-    const fit = { k: 1, x: 0, y: 0 };
-    projectNodes([linked], fit, l);
-    const originalScale = linked.screen.scale;
-
-    linked.sim.x = 200 + pulledLinkDistance(200, 0.5, 1, 0);
-    projectNodes([linked], fit, l);
-    expect(linked.sim.x).toBe(300);
-    expect(linked.screen.x).toBeLessThan(400);
-    expect(linked.screen.scale).toBeGreaterThan(originalScale);
   });
 });
 
@@ -1625,161 +1482,6 @@ describe("hover isolation", () => {
       [new Set<string>(), [0, 0, 100, 100]],
     ] as [Set<string>, [number, number, number, number]][]) {
       force.setBounds(ids, box);
-      expect(force.outside()).toBe(false);
-    }
-  });
-
-  it("plans rings in view, near the hub, then rings out of sight for the rest", () => {
-    // As many fit round a ring as its circumference over 40, as on a flat screen.
-    const room = {
-      inner: 60,
-      shown: 200,
-      hidden: 300,
-      spacing: 30,
-      fits: (r: number) => (2 * Math.PI * r) / 40,
-    };
-    const total = (rings: { count: number }[]) => rings.reduce((sum, ring) => sum + ring.count, 0);
-    // Few: one ring, as small as fits them, but clear of the hub.
-    expect(planRings(2, room)).toEqual([{ radius: 60, count: 2 }]);
-    const one = planRings(20, room);
-    expect(one.length).toBe(1);
-    expect(one[0]!.count).toBe(20);
-    expect(one[0]!.radius).toBeCloseTo((20 * 40) / (2 * Math.PI), 3);
-    expect(room.fits(one[0]!.radius)).toBeGreaterThanOrEqual(20 - 1e-6);
-    // Too many for one ring in view: one at the edge of what is shown, and rings `spacing` apart
-    // inside it as far in as the hub allows, filled from the innermost out, each as full as fits.
-    const radii = (rings: { radius: number }[]) => rings.map((ring) => Math.round(ring.radius));
-    const many = planRings(60, room);
-    expect(radii(many)).toEqual([80, 110, 140, 170]);
-    expect(many.map((ring) => ring.count)).toEqual([12, 17, 21, 10]);
-    // `next` sets how far apart rings in view are, but never less than `spacing`.
-    expect(radii(planRings(70, { ...room, next: (r: number) => r + 70 }))).toEqual([
-      60, 130, 200, 300,
-    ]);
-    expect(radii(planRings(60, { ...room, next: (r: number) => r + 1 }))).toEqual(radii(many));
-    // Only room for the ring at the edge: it takes as many as fit there.
-    expect(planRings(40, { ...room, next: (r: number) => r + 150 })[0]).toEqual({
-      radius: 200,
-      count: Math.floor(room.fits(200)),
-    });
-    // More than fit in view: the rest go out of sight, `spacing` apart round rings `spacing` apart,
-    // past both `hidden` and a spacing beyond the edge of what is shown.
-    const crowded = planRings(200, room);
-    expect(radii(crowded).slice(0, 7)).toEqual([80, 110, 140, 170, 200, 300, 330]);
-    expect(radii(planRings(200, { ...room, hidden: 0 }))[5]).toBe(230);
-    expect(total(crowded)).toBe(200);
-    for (const ring of crowded.slice(5)) {
-      expect((2 * Math.PI * ring.radius) / ring.count).toBeGreaterThanOrEqual(30);
-    }
-    // No room between the hub and what is shown: the first ring sits clear of the hub anyway.
-    expect(planRings(2, { ...room, inner: 250 })).toEqual([{ radius: 250, count: 2 }]);
-    // Nothing to spread, or nothing to space them by.
-    expect(planRings(0, room)).toEqual([]);
-    expect(planRings(5, { ...room, spacing: 0 })).toEqual([]);
-    expect(planRings(5, { ...room, inner: Number.NaN })).toEqual([]);
-  });
-
-  it("gives each neighbour an evenly spaced place, in the order they sit around the hub", () => {
-    const hub = { x: 10, y: 10 };
-    // Bunched on the right, a little above and below; one on the left.
-    const around = (id: string, angle: number) => ({
-      ...node(id),
-      x: 10 + 50 * Math.cos(angle),
-      y: 10 + 50 * Math.sin(angle),
-    });
-    const ns = [around("a", 0.1), around("b", Math.PI), around("c", -0.1), around("d", 0.3)];
-    const slots = ringSlots(hub, ns, [4]);
-    const angle = (id: string) => slots.get(id)!.angle;
-    const turn = (a: number) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
-    // Quarter turns apart, in the same order round the hub as before.
-    const order = ["b", "c", "a", "d"];
-    for (let i = 0; i < 4; i++) {
-      const next = order[(i + 1) % 4]!;
-      expect(turn(angle(next) - angle(order[i]!))).toBeCloseTo(Math.PI / 2);
-    }
-    // Turned to sit as close as it can to where they were: none moves more than a quarter turn.
-    for (const n of ns) {
-      const was = Math.atan2(n.y - 10, n.x - 10);
-      const moved = Math.abs(Math.atan2(Math.sin(angle(n.id) - was), Math.cos(angle(n.id) - was)));
-      expect(moved).toBeLessThan(Math.PI / 2);
-    }
-    expect([...slots.values()].every((s) => s.ring === 0)).toBe(true);
-    // Two rings of two: neighbours take turns, each ring spread evenly round the hub.
-    const two = ringSlots(hub, ns, [2, 2]);
-    const rings = order.map((id) => two.get(id)!.ring);
-    for (let i = 0; i < 4; i++) {
-      expect(rings[i]).not.toBe(rings[(i + 1) % 4]);
-      const next = two.get(order[(i + 1) % 4]!)!.angle;
-      expect(turn(next - two.get(order[i]!)!.angle)).toBeCloseTo(Math.PI / 2);
-    }
-    // Rings of different sizes: the inner ring's neighbours are evenly spaced round it, and the
-    // outer ring's fall between them.
-    const many = Array.from({ length: 9 }, (_, i) => around("m" + i, (i * 2 * Math.PI) / 9));
-    const mixed = ringSlots(hub, many, [3, 6]);
-    const inner = many.filter((n) => mixed.get(n.id)!.ring === 0);
-    expect(inner.length).toBe(3);
-    const angles = inner.map((n) => turn(mixed.get(n.id)!.angle)).sort((p, q) => p - q);
-    expect(turn(angles[1]! - angles[0]!)).toBeCloseTo((2 * Math.PI) / 3);
-    expect(turn(angles[2]! - angles[1]!)).toBeCloseTo((2 * Math.PI) / 3);
-    // Never two inner-ring neighbours side by side.
-    const ringOf = many.map((n) => mixed.get(n.id)!.ring);
-    for (let i = 0; i < 9; i++) expect(ringOf[i]! + ringOf[(i + 1) % 9]!).toBeGreaterThan(0);
-    expect(ringSlots(hub, [], [2]).size).toBe(0);
-  });
-
-  it("draws spread neighbours to their places round the hub, leaving pinned ones", () => {
-    const at = (id: string, x: number, y: number, pinned = false): GraphNode => ({
-      ...node(id),
-      x,
-      y,
-      vx: 0,
-      vy: 0,
-      fx: pinned ? x : null,
-      fy: pinned ? y : null,
-    });
-    const hub = at("hub", 0, 0, true);
-    const a = at("a", 10, 0);
-    const b = at("b", 0, 0);
-    const pinnedB = at("pinned", 5, 5, true);
-    const rest = at("rest", 3, 3);
-    const force = ringForce(0.5);
-    force.initialize!([hub, a, b, pinnedB, rest], Math.random);
-
-    // No ring, no pull.
-    force(1);
-    expect(force.outside()).toBe(false);
-    expect([a.vx, a.vy]).toEqual([0, 0]);
-
-    const slots = new Map([
-      ["a", { angle: 0, ring: 0 }],
-      ["b", { angle: Math.PI / 2, ring: 1 }],
-      ["pinned", { angle: Math.PI, ring: 0 }],
-    ]);
-    force.setRing(hub, slots, [100, 50]);
-    expect(force.outside()).toBe(true);
-    // Not scaled by alpha, so it works once the physics has cooled.
-    force(0);
-    expect([a.vx, a.vy]).toEqual([45, 0]);
-    expect(b.vx).toBeCloseTo(0);
-    expect(b.vy).toBeCloseTo(25);
-    expect([hub.vx, pinnedB.vx, rest.vx, rest.vy]).toEqual([0, 0, 0, 0]);
-
-    // In place: nothing left to do, and the places follow the hub.
-    a.x = 100;
-    b.x = 0;
-    b.y = 50;
-    expect(force.outside(1e-9)).toBe(false);
-    hub.x = 20;
-    expect(force.outside(10)).toBe(true);
-
-    // No hub, no places, or a radius that isn't one turns it off.
-    for (const [h, s, r] of [
-      [null, slots, [100, 50]],
-      [hub, new Map(), [100, 50]],
-      [hub, slots, [Number.NaN, 50]],
-      [hub, slots, []],
-    ] as [GraphNode | null, Map<string, { angle: number; ring: number }>, number[]][]) {
-      force.setRing(h, s, r);
       expect(force.outside()).toBe(false);
     }
   });

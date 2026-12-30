@@ -176,7 +176,6 @@ describe("buildGraphModel with link images", () => {
     slug: "a",
     depth: -1,
     showTags: false,
-    removeTags: [],
     nodeSize: 1,
   };
 
@@ -395,7 +394,7 @@ describe("buildScene with image nodes", () => {
   function node(id: string, x: number, image: RenderNode["imageLayer"]): RenderNode {
     return {
       sim: { id, x, y: 0, radius: 10 },
-      screen: { x, y: 0, scale: 1, visibility: 1, labelRange: 1 },
+      screen: { x, y: 0, scale: 1, visibility: 1 },
       shape: SHAPE_DISC,
       fill: [1, 1, 1],
       stroke: [1, 0, 0],
@@ -418,7 +417,6 @@ describe("buildScene with image nodes", () => {
         linkThickness: 1,
         arrows: false,
         textFadeThreshold: -10,
-        focusOnHover: true,
       },
       palette: {
         gray: [0.5, 0.5, 0.5],

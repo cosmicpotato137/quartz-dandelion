@@ -27,7 +27,6 @@ import {
   NODE_VS,
   compositeShader,
 } from "./shaders";
-import { labelClipFeather } from "./lens";
 import {
   ARROW_STRIDE,
   CELL_STRIDE,
@@ -160,14 +159,14 @@ const VIEW_UNIFORMS = ["u_size"];
  */
 function compile(gl: WebGL2RenderingContext, vsSource: string, fsSource: string) {
   const program = gl.createProgram();
-  if (!program) throw new Error("could not create a WebGL program");
+  if (!program) throw new Error("Could not create a WebGL program");
   const shaders: WebGLShader[] = [];
   for (const [type, source] of [
     [gl.VERTEX_SHADER, vsSource],
     [gl.FRAGMENT_SHADER, fsSource],
   ] as const) {
     const shader = gl.createShader(type);
-    if (!shader) throw new Error("could not create a WebGL shader");
+    if (!shader) throw new Error("Could not create a WebGL shader");
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
     gl.attachShader(program, shader);
@@ -200,7 +199,7 @@ function finishPrograms(gl: WebGL2RenderingContext, programs: Program[]) {
     if (!gl.getProgramParameter(p.program, gl.LINK_STATUS) && !gl.isContextLost()) {
       const logs = p.shaders.map((s) => gl.getShaderInfoLog(s)).filter(Boolean);
       throw new Error(
-        "shader failed to compile or link: " +
+        "Shader failed to compile or link: " +
           [gl.getProgramInfoLog(p.program), ...logs].join("\n"),
       );
     }
@@ -317,7 +316,7 @@ function setupResources(
       [3, 1, 8],
       [4, 1, 9],
     ],
-    ["u_atlas", "u_color", "u_clip", "u_bg", "u_bgPad"],
+    ["u_atlas", "u_color", "u_bg", "u_bgPad"],
   );
 
   const atlas = gl.createTexture();
@@ -866,8 +865,6 @@ export function createRenderer(
         gl.uniform4f(p.u["u_bg"] ?? null, bg[0], bg[1], bg[2], bg[3]);
         const [padX, padY, radius] = LABEL_BACKGROUND_PAD;
         gl.uniform3f(p.u["u_bgPad"] ?? null, padX, padY, radius);
-        const clip = scene.labelClip;
-        gl.uniform4f(p.u["u_clip"] ?? null, clip[0], clip[1], clip[2], labelClipFeather(clip[2]));
         gl.bindVertexArray(p.vao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.labels.count);
       }

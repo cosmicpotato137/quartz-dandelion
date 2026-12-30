@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { resolveGraphOptions } from "../src/components/Graph";
 import {
   defaultDisplayOptions,
   defaultForceOptions,
+  displayRanges,
+  forceRanges,
   globalDisplayOptions,
   globalForceOptions,
   nodeRadius,
@@ -63,5 +66,38 @@ describe("package.json defaultOptions", () => {
     expect(defaults.localGraph.forces).toEqual(defaultForceOptions);
     expect(defaults.globalGraph.display).toEqual(globalDisplayOptions);
     expect(defaults.globalGraph.forces).toEqual(globalForceOptions);
+  });
+
+  it("lists every default the plugin has, and no other options", () => {
+    expect(defaults).toEqual(resolveGraphOptions());
+  });
+});
+
+describe("option ranges", () => {
+  it("hold every number option's default", () => {
+    for (const [display, forces] of [
+      [defaultDisplayOptions, defaultForceOptions],
+      [globalDisplayOptions, globalForceOptions],
+    ] as const) {
+      for (const [key, [lo, hi]] of Object.entries(displayRanges)) {
+        const value = display[key as keyof typeof display] as number;
+        expect(value, key).toBeGreaterThanOrEqual(lo);
+        expect(value, key).toBeLessThanOrEqual(hi);
+      }
+      for (const [key, [lo, hi]] of Object.entries(forceRanges)) {
+        const value = forces[key as keyof typeof forces];
+        expect(value, key).toBeGreaterThanOrEqual(lo);
+        expect(value, key).toBeLessThanOrEqual(hi);
+      }
+    }
+  });
+
+  it("cover every number option", () => {
+    const numbers = (o: object) =>
+      Object.keys(o)
+        .filter((k) => typeof o[k as keyof typeof o] === "number")
+        .sort();
+    expect(Object.keys(displayRanges).sort()).toEqual(numbers(defaultDisplayOptions));
+    expect(Object.keys(forceRanges).sort()).toEqual(numbers(defaultForceOptions));
   });
 });

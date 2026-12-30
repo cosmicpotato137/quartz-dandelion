@@ -64,7 +64,6 @@ export interface GraphModelInput {
    * `buildGraphModel`).
    */
   hideTags?: boolean;
-  removeTags: string[];
   nodeSize: number;
   /** Image to draw as each node that a link with an image inside points to, keyed by node ID. */
   linkImages?: Record<string, string | undefined>;
@@ -73,7 +72,7 @@ export interface GraphModelInput {
 }
 
 export function buildGraphModel(input: GraphModelInput): GraphModel {
-  const { data, externalLinks, slug, depth, removeTags, nodeSize } = input;
+  const { data, externalLinks, slug, depth, nodeSize } = input;
   const hideTags = input.hideTags === true;
   const showTags = input.showTags && !hideTags;
   const hidden = (id: string) => hideTags && id !== slug && id.startsWith("tags/");
@@ -90,7 +89,7 @@ export function buildGraphModel(input: GraphModelInput): GraphModel {
     links.push({ source, target });
   }
 
-  // A tag page's graph is about its tag, so it is drawn whether tags are shown, hidden or removed:
+  // A tag page's graph is about its tag, so it is drawn whether tags are shown or hidden:
   // the tag is linked to every page its tag page lists (those tagged with it or with a tag nested
   // in it, as `a/b` is in `a`), and the tag index to every tag.
   const onTagIndex = slug === "tags/" || slug === "tags";
@@ -104,11 +103,11 @@ export function buildGraphModel(input: GraphModelInput): GraphModel {
     }
     for (const tag of details.tags ?? []) {
       const tagSlug = simplifySlug("tags/" + tag);
-      if (showTags && !removeTags.includes(tag)) {
+      if (showTags) {
         allTags.add(tagSlug);
         addLink(source, tagSlug);
       }
-      if (onTagIndex && !removeTags.includes(tag)) {
+      if (onTagIndex) {
         addLink(slug, tagSlug);
       } else if (
         onTagPage &&
@@ -228,16 +227,6 @@ export interface SimulationForces {
    * shape at this size. 1 when left out.
    */
   lengthScale?: number;
-}
-
-/** Shortens a link's rest length around the pointer without bypassing the other physics forces. */
-export function pulledLinkDistance(
-  baseDistance: number,
-  pull: number,
-  sourceWeight: number,
-  targetWeight: number,
-): number {
-  return baseDistance * (1 - pull * Math.max(sourceWeight, targetWeight));
 }
 
 /**
@@ -661,201 +650,6 @@ export function stillCharge(d3: any, strength: number, distanceMin: number): Sti
   return force;
 }
 
-/** A neighbour's place round the hovered node: the angle it sits at, and which ring (0 is inner). */
-export interface RingSlot {
-  angle: number;
-  ring: number;
-}
-
-/** One ring of spread neighbours: its radius and how many neighbours sit on it. */
-export interface Ring {
-  radius: number;
-  count: number;
-}
-
-/** What `planRings` needs to know, all distances in layout pixels from the hub. */
-export interface RingRoom {
-  /** Least radius: rings stay clear of the hub. */
-  inner: number;
-  /** Furthest radius at which neighbours are still shown in full with the hub in view. */
-  shown: number;
-  /** Least radius past `shown` at which neighbours are out of sight (0: as near as `spacing` allows). */
-  hidden: number;
-  /** Least distance between two neighbours anywhere, so they stand apart once scrolled to. */
-  spacing: number;
-  /** How many neighbours fit round a ring of radius `r` with room to spare as it looks with the hub in view. */
-  fits(r: number): number;
-  /**
-   * Least radius for the next ring out from one of radius `r`, so the two stand apart as they look
-   * with the hub in view. Left out: `spacing` further out.
-   */
-  next?(r: number): number;
-}
-
-/**
- * Rings to spread `count` neighbours on. If they all fit round one ring within `shown`, that ring,
- * as small as fits them (but at least `inner`). Otherwise rings in view: one at `shown`, and inside
- * it as many more as fit between it and `inner`, each as far in from the next as `next` asks (and
- * at least `spacing`). They fill from the innermost out, each with as many as fit round it, so the
- * neighbours stay as near the hub as they can. Any left over go on rings further out, out of sight
- * until they are scrolled to: the first past both `hidden` and a `spacing` beyond `shown`, each
- * `spacing` further out, with neighbours `spacing` apart round them.
- */
-export function planRings(count: number, room: RingRoom): Ring[] {
-  const { inner, spacing } = room;
-  if (!(count >= 1) || !(spacing > 0) || !Number.isFinite(inner + room.shown + spacing)) return [];
-  const lo = Math.max(inner, 0);
-  const shown = Math.max(room.shown, lo);
-  const fits = (r: number) => Math.max(1, Math.floor(room.fits(r)) || 0);
-  if (fits(shown) >= count) {
-    // The smallest ring that fits them all; `fits` grows with the radius.
-    let a = lo;
-    let b = shown;
-    if (fits(a) >= count) return [{ radius: a, count }];
-    for (let i = 0; i < 30; i++) {
-      const mid = (a + b) / 2;
-      if (fits(mid) >= count) b = mid;
-      else a = mid;
-    }
-    return [{ radius: b, count }];
-  }
-  const next = (r: number) => {
-    const out = room.next ? room.next(r) : NaN;
-    return Math.max(r + spacing, Number.isFinite(out) ? out : 0);
-  };
-  // The rings in view, from `shown` inwards: each the furthest out whose next ring is still within
-  // the one outside it; `next` grows with the radius.
-  const inView = [shown];
-  for (;;) {
-    const outer = inView[inView.length - 1]!;
-    if (next(lo) > outer) break;
-    let a = lo;
-    let b = outer;
-    for (let i = 0; i < 30; i++) {
-      const mid = (a + b) / 2;
-      if (next(mid) <= outer) a = mid;
-      else b = mid;
-    }
-    inView.push(a);
-  }
-  const rings: Ring[] = [];
-  let left = count;
-  for (let i = inView.length - 1; i >= 0 && left > 0; i--) {
-    const n = Math.min(left, fits(inView[i]!));
-    rings.push({ radius: inView[i]!, count: n });
-    left -= n;
-  }
-  let r = Math.max(shown + spacing, room.hidden || 0);
-  while (left > 0) {
-    const n = Math.min(left, Math.max(1, Math.floor((2 * Math.PI * r) / spacing)));
-    rings.push({ radius: r, count: n });
-    left -= n;
-    r += spacing;
-  }
-  return rings;
-}
-
-/**
- * Evenly spaced places round `hub` for `neighbours` on rings holding `counts` of them (inner ring
- * first), in the order they already sit around it and turned to where they are, so each moves as
- * little as it can. The rings' neighbours are interleaved round the hub, every ring's spread evenly
- * round it, so none sits straight behind one on another ring.
- */
-export function ringSlots(
-  hub: { x?: number; y?: number },
-  neighbours: GraphNode[],
-  counts: number[],
-): Map<string, RingSlot> {
-  const slots = new Map<string, RingSlot>();
-  const n = neighbours.length;
-  if (n === 0) return slots;
-  const hx = hub.x ?? 0;
-  const hy = hub.y ?? 0;
-  const around = neighbours
-    .map((node) => ({ id: node.id, theta: Math.atan2((node.y ?? 0) - hy, (node.x ?? 0) - hx) }))
-    .sort((a, b) => a.theta - b.theta);
-  // Each ring's places, as fractions of a turn: evenly spaced round it, the rings offset from one
-  // another. Taken in order round the hub, they are the neighbours' places.
-  const rings = counts.filter((c) => c > 0);
-  const total = rings.reduce((sum, c) => sum + c, 0);
-  const places: { at: number; ring: number }[] = [];
-  rings.forEach((c, ring) => {
-    for (let t = 0; t < c; t++) places.push({ at: (t + (ring + 0.5) / rings.length) / c, ring });
-  });
-  // Neighbours beyond the planned places share the last ring's.
-  for (let t = total; t < n; t++)
-    places.push({ at: (t - total + 0.5) / Math.max(n - total, 1), ring: rings.length - 1 });
-  places.sort((a, b) => a.at - b.at);
-  // Turn the places by the circular mean of how far each neighbour is from its own.
-  let sx = 0;
-  let sy = 0;
-  around.forEach((a, i) => {
-    const place = 2 * Math.PI * places[i]!.at;
-    sx += Math.cos(a.theta - place);
-    sy += Math.sin(a.theta - place);
-  });
-  const start = Math.hypot(sx, sy) > 1e-9 ? Math.atan2(sy, sx) : 0;
-  around.forEach((a, i) => {
-    slots.set(a.id, {
-      angle: start + 2 * Math.PI * places[i]!.at,
-      ring: Math.max(places[i]!.ring, 0),
-    });
-  });
-  return slots;
-}
-
-/** Spreads the hovered node's neighbours evenly round it. */
-export interface RingForce extends NudgeForce {
-  /**
-   * Draw each node in `slots` towards its place round `hub`, `radii[slot.ring]` world units away.
-   * No hub or no slots spreads nothing.
-   */
-  setRing(hub: GraphNode | null, slots: Map<string, RingSlot> | null, radii: number[]): void;
-}
-
-/**
- * Pulls each spread node towards its place by `strength` of the distance per tick. Like
- * `boundsForce`, it is a `nudgeForce`, so the ring still forms once the rest of the physics has
- * stopped. Pinned nodes are left where they are.
- */
-export function ringForce(strength = 0.1): RingForce {
-  let hub: GraphNode | null = null;
-  let slots: Map<string, RingSlot> | null = null;
-  let radii: number[] = [];
-  // How far the node last passed to `offset` is from its place; reused, as it runs every tick.
-  const off: [number, number] = [0, 0];
-
-  const offset = (node: GraphNode): [number, number] => {
-    off[0] = 0;
-    off[1] = 0;
-    const slot = hub && slots && node.fx == null ? slots.get(node.id) : undefined;
-    if (!slot || !hub) return off;
-    const r = radii[slot.ring] ?? radii[0] ?? 0;
-    off[0] = (hub.x ?? 0) + Math.cos(slot.angle) * r - (node.x ?? 0);
-    off[1] = (hub.y ?? 0) + Math.sin(slot.angle) * r - (node.y ?? 0);
-    return off;
-  };
-
-  const force = nudgeForce(
-    strength,
-    () => hub !== null && slots !== null,
-    offset,
-    (dx, dy, tolerance) => Math.hypot(dx, dy) > tolerance,
-  ) as RingForce;
-  force.setRing = (nextHub, nextSlots, nextRadii) => {
-    const ok =
-      nextHub &&
-      nextSlots &&
-      nextSlots.size > 0 &&
-      nextRadii.length > 0 &&
-      nextRadii.every((r) => Number.isFinite(r) && r >= 0);
-    hub = ok ? nextHub : null;
-    slots = ok ? nextSlots : null;
-    radii = ok ? nextRadii : [];
-  };
-  return force;
-}
-
 /**
  * Same forces as Obsidian's graph worker: x/y pull towards the centre, many-body repulsion between
  * every node, link springs scaled from d3's degree-based default, and collision.
@@ -876,9 +670,6 @@ export function ringForce(strength = 0.1): RingForce {
  *
  * `simulation.focusBounds(box, ids)` keeps the nodes in `ids` inside a world-space box (see
  * `boundsForce`), and `simulation.focusOutOfBounds(tolerance)` says whether any of them is outside.
- *
- * `simulation.focusRing(hub, slots, radii)` spreads the hovered node's neighbours evenly round it
- * (see `ringForce`), and `simulation.focusOffRing(tolerance)` says whether any is out of place.
  *
  * `simulation.freeze(ids)` holds the nodes in `ids` still, so only the rest is simulated: still
  * nodes are left out of repulsion and collision between moving nodes and their links to one
@@ -913,7 +704,6 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   );
   const pushFromStill = stillCharge(d3, chargeStrength(), 30 * scale);
   const settle = settleForce();
-  const ring = ringForce();
   const bounds = boundsForce();
   // What `focusBounds` confines when given no IDs; shared, as it is cleared every frame.
   const noIds = new Set<string>();
@@ -924,8 +714,8 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   let frozen = new Set<string>();
 
   // d3 runs forces in the order they were added, so settling goes after the forces it damps, and
-  // the ring and bounds after that, so they still apply once a group has been settled. Holding
-  // nodes still goes last of all, so nothing moves them.
+  // the bounds after that, so they still apply once a group has been settled. Holding nodes still
+  // goes last of all, so nothing moves them.
   const simulation = d3
     .forceSimulation(model.nodes)
     .force("charge", charge)
@@ -934,7 +724,6 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     .force("link", linkSpring)
     .force("collide", collide)
     .force("settle", settle)
-    .force("ring", ring)
     .force("bounds", bounds)
     .force("hold", hold);
 
@@ -1012,13 +801,5 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
     // Rebuilding the pairwise forces makes new repulsion and collision at the new size.
     regroup();
   };
-  simulation.focusRing = (
-    hub: GraphNode | null,
-    slots: Map<string, RingSlot> | null,
-    radii: number[],
-  ) => {
-    ring.setRing(hub, slots, radii);
-  };
-  simulation.focusOffRing = (tolerance = 0) => ring.outside(tolerance);
   return simulation;
 }

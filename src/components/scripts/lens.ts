@@ -18,6 +18,9 @@
 //   The layout is fitted as for "focus" but dragged underneath the lens, so parts of it pass the
 //   margin: there the map carries on past x = 1, rising towards m / (m - 1), and the nodes, already
 //   shrunk to 1 / sqrt(m) of their size at the margin, keep shrinking out of sight.
+//
+// The `lensMode` option names them by what the lens does: "follow" is the focus lens, "fixed" the
+// scroll lens.
 
 import { clamp, lerp, smoothstep } from "./math";
 
@@ -282,25 +285,4 @@ export function lensStrength(distance: number, reach: number): number {
   if (distance <= 0) return 1;
   if (!(reach > 0)) return 0;
   return Math.max(0, 1 - distance / reach);
-}
-
-/** Labels start fading at this fraction of the label radius. */
-const LABEL_FADE_START = 0.7;
-
-/**
- * Opacity of a label on a node `distance` pixels from the lens centre: full within
- * `LABEL_FADE_START` of `radius`, fading out to nothing at `radius`, so no label lies beyond it.
- * A `radius` of 0 shows every label.
- */
-export function labelRange(distance: number, radius: number): number {
-  if (!(radius > 0)) return 1;
-  return 1 - smoothstep(LABEL_FADE_START * radius, radius, distance);
-}
-
-/**
- * Width, in CSS pixels, of the soft edge at which label text is cut off at the label radius: the
- * renderer fades each pixel of text out over this band just inside the radius.
- */
-export function labelClipFeather(radius: number): number {
-  return Math.min(16, 0.25 * radius);
 }

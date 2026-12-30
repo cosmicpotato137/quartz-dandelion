@@ -1,5 +1,5 @@
 ---
-"@quartz-community/graph": minor
+"quartz-dandelion": minor
 ---
 
 - **Labels only show with the mouse over the graph.** Node titles fade in as the mouse enters the canvas (or while a button or finger is down on it) and fade out when it leaves, over `lensTransition` ms. Before, a mouse approaching from outside enlarged nodes enough to label them. Touch-only screens, which can't hover, keep their labels.

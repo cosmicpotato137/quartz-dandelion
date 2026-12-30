@@ -25,7 +25,7 @@ describe("Graph Component", () => {
       },
       globalGraph: {
         depth: -1,
-        focusOnHover: true,
+        focusNodes: true,
       },
     });
 
@@ -72,30 +72,43 @@ describe("Graph buttons and zoom", () => {
     expect(findVNode(button, (p) => typeof p.points === "string")).toBeTruthy();
   });
 
-  it("zooms, focuses the current page and has home and locate buttons on the global graph only", () => {
+  it("zooms, focuses nodes and the current page and has home and locate buttons on the global graph only", () => {
     const { localGraph, globalGraph } = resolveGraphOptions();
     expect(localGraph).toMatchObject({
       zoom: false,
       homeButton: false,
       homePage: "index",
       locateButton: false,
-      focusCurrent: false,
+      focusCurrentOnOpen: false,
+      focusNodes: false,
     });
     expect(globalGraph).toMatchObject({
       zoom: true,
       homeButton: true,
       homePage: "index",
       locateButton: true,
-      focusCurrent: true,
+      focusCurrentOnOpen: true,
+      focusNodes: true,
     });
     expect(globalGraph).toMatchObject({ maxZoomIn: 400, maxZoomOut: 25 });
   });
 
-  it("leaves the touch spread off and stops the physics by default", () => {
-    const { globalGraph } = resolveGraphOptions();
-    expect(globalGraph.display.lensSpread).toBe(0);
-    expect(globalGraph.display.scrollSpeed).toBe(2);
-    expect(globalGraph.forces).toMatchObject({ stopAfter: 10, stopEnergy: 0.001 });
+  it("picks the lens by device, draws cells and stops the physics by default", () => {
+    const { localGraph, globalGraph } = resolveGraphOptions();
+    for (const graph of [localGraph, globalGraph]) {
+      expect(graph.display).toMatchObject({
+        lensMode: "auto",
+        graphStyle: "cells",
+        scrollSpeed: 2,
+      });
+      expect(graph.forces).toMatchObject({
+        simulationStopTime: 1000,
+        stopAfter: 5,
+        stopEnergy: 0.001,
+      });
+    }
+    expect(localGraph.display.lensSmoothing).toBe(70);
+    expect(globalGraph.display.lensSmoothing).toBe(65);
   });
 
   it("lets the site's options override the new ones", () => {
@@ -116,7 +129,6 @@ describe("mergeGraphConfig", () => {
     depth: 1,
     scale: 1,
     fontSize: 0.6,
-    removeTags: [],
     showTags: true,
     tagToggle: true,
     showExternalLinks: true,

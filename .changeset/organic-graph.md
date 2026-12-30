@@ -1,5 +1,5 @@
 ---
-"@quartz-community/graph": minor
+"quartz-dandelion": minor
 ---
 
 Render the whole graph from a single WebGL2 canvas instead of PixiJS. Each frame is computed (D3 physics, a lens, then flat instance buffers in screen pixels) and then drawn in one pass per layer, with labels batched from a text atlas. PixiJS is no longer loaded.

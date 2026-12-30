@@ -3,114 +3,126 @@
 
 import { clamp } from "./math";
 
+/**
+ * How the graph is drawn: `"cells"` and `"goo"` draw nodes and links as one smooth membrane (a
+ * signed distance field), so links melt into the nodes they join; `"cells"` also gives each node a
+ * light cell and divides the membrane between neighbouring cells with straight walls. `"none"`
+ * draws links as plain lines.
+ */
+export type GraphStyle = "cells" | "goo" | "none";
+
+/**
+ * Where the lens is: `"follow"` follows the mouse, `"fixed"` stays at the centre of the canvas while
+ * the graph is dragged under it, and `"auto"` picks `"fixed"` on touch screens and `"follow"`
+ * otherwise.
+ */
+export type LensModeOption = "auto" | "fixed" | "follow";
+
+// Each option's comment ends with its range (the values the graph accepts; others are clamped to
+// it) and its default. A default given as "local X, global Y" differs between the local and the
+// global graph.
 export interface GraphDisplayOptions {
-  /** Draw arrowheads showing which way each link points. */
+  /** Draw arrowheads showing which way each link points (default: false). */
   arrows: boolean;
-  /** Lens scale (as log2) at which labels are fully visible; they fade out over the octave below. Obsidian's slider runs from -3 to 3. */
+  /**
+   * How much a node has to be enlarged on screen (by the lens, and by fitting the graph to the
+   * canvas) before its label shows, as a power of two: the label is fully shown from 2^threshold
+   * times the node's size and fades out over the halving below it. A lower threshold shows labels
+   * on smaller nodes (range: -3 to 3; default: 1).
+   */
   textFadeThreshold: number;
   /**
    * Widest a line of label text may be, as a multiple of the font size (an em holds about two
    * characters). A longer title wraps onto more lines of about the same length, centred under its
-   * node. 0 keeps every label on one line.
+   * node (0 = never wrap; range: 0 to 40; default: 10).
    */
   labelWidth: number;
   /**
-   * Opacity, 0 to 1, of a box in the background colour drawn behind each label, so a label stays
-   * readable where it crosses nodes, links or other labels. 0 draws none.
+   * Opacity of a box in the background colour drawn behind each label, so a label stays readable
+   * where it crosses nodes, links or other labels (0 = no box; range: 0 to 1; default: 0.6).
    */
   labelBackground: number;
-  /** Node size multiplier. Obsidian's slider runs from 0.1 to 5. */
+  /** Node size multiplier (range: 0.1 to 5; default: 1). */
   nodeSize: number;
-  /** Link thickness multiplier. Obsidian's slider runs from 0.1 to 5. */
+  /** Link thickness multiplier (range: 0.1 to 10; default: local 3, global 5). */
   linkThickness: number;
   /**
    * How much bigger a node drawn as an image (see `showLinkImages`) is than a plain node with the
-   * same links, 0.5 to 5, so the image can be made out.
+   * same links (range: 0.5 to 5; default: 1).
    */
   imageSize: number;
   /**
-   * Draw nodes and links as one smooth signed-distance-field membrane, so links melt into the nodes
-   * they join. Needs WebGL2; browsers without it get plain lines.
+   * How the graph is drawn (see `GraphStyle`): `"cells"`, `"goo"` or `"none"` (default: `"cells"`).
+   * The membrane needs WebGL2 half-float targets; browsers without them get plain lines.
    */
-  organic: boolean;
+  graphStyle: GraphStyle;
   /**
-   * How the membrane is drawn. Either way, nodes and links melt together like goo. `"cells"` also
-   * gives each node a light blob, its cell, and divides the membrane between neighbouring cells
-   * with straight walls, so packed nodes form polygons, like bubbles in goo. `"goo"` is smooth.
+   * `"cells"` only: pixels each cell reaches past its node. Bigger cells meet more neighbours
+   * (range: 0 to 60; default: 10).
    */
-  organicStyle: "cells" | "goo";
-  /** Cells: pixels each cell reaches past its node, 0 to 60. Bigger cells meet more neighbours. */
   cellSize: number;
-  /** How far apart shapes start melting together, as a multiple of the default. 0.2 to 4. */
+  /**
+   * `"cells"` and `"goo"`: how far apart shapes start melting together, as a multiple of the
+   * default distance (range: 0.2 to 4; default: 1).
+   */
   organicBlend: number;
-  /** Opacity of the soft halo around the membrane, 0 to 1. The highlight has none. */
+  /**
+   * `"cells"` and `"goo"`: opacity of the soft halo around the membrane. The highlight has none
+   * (0 = no halo; range: 0 to 1; default: 0.25).
+   */
   organicGlow: number;
   /**
-   * How the graph is fitted into the canvas. `"focus"` magnifies the area under the mouse;
-   * `"scroll"` is the focus lens with the mouse held at the centre: touch and drag the graph to
-   * move nodes into and out of the lens, and tap a node to select it and bring it into the lens
-   * (a second tap opens it). `"auto"` uses `"scroll"` on touch screens and `"focus"` otherwise.
+   * Whether the lens follows the mouse (`"follow"`) or stays at the centre of the canvas
+   * (`"fixed"`), where touch and drag scrolls the graph under it and a tap on a node selects it and
+   * brings it into the lens. `"auto"` picks `"fixed"` on touch screens and `"follow"` otherwise
+   * (default: `"auto"`).
    */
-  lens: "auto" | "focus" | "scroll";
-  /** How much bigger nodes are at the lens centre than in the plain layout. 1 to 16. */
+  lensMode: LensModeOption;
+  /**
+   * How much bigger nodes are at the lens centre than in the plain layout (1 = no lens; range: 1 to
+   * 16; default: local 3, global 4).
+   */
   lensMagnification: number;
   /**
-   * Focus lens: how far outside the graph, in pixels, the mouse starts to draw nodes towards
+   * `"follow"` only: how far outside the graph, in pixels, the mouse starts to draw nodes towards
    * itself. The pull grows in a straight line from nothing at this distance to `lensPull` at the
-   * graph's edge; once the mouse is inside, the lens magnifies instead. 0 turns the pull off.
+   * graph's edge; once the mouse is inside, the lens magnifies instead (0 = off; range: 0 to 1000;
+   * default: 500).
    */
   lensReach: number;
   /**
-   * Focus lens: how strongly nodes are drawn towards a mouse approaching from outside, 0 to 0.9.
-   * Nodes nearest the mouse grow as space contracts. 0 leaves them still until the mouse enters.
+   * `"follow"` only: how strongly nodes are drawn towards a mouse approaching from outside. Nodes
+   * nearest the mouse grow as space contracts (0 = nodes stay still until the mouse enters; range:
+   * 0 to 0.9; default: local 0.4, global 0.85).
    */
   lensPull: number;
   /**
-   * How much a link near the lens shortens its rest length, as a fraction of its normal length,
-   * 0 to 0.9. Highlighting a node pins it and amplifies this pull on its links, while unrelated
-   * nodes are repelled. The force simulation balances everything against the other forces.
-   */
-  lensLinkPull: number;
-  /**
-   * How close, in pixels from a node's edge, the lens centre must come for the node to start
-   * pulling its links in. The pull eases up from nothing at this distance to full on the node.
-   */
-  lensLinkPullRadius: number;
-  /**
-   * Gap in pixels between the canvas edge and the box nodes are confined to, so nodes and their
-   * labels near the rim aren't cut off.
+   * Gap in pixels between the canvas edge and the box nodes are kept in, so nodes and their labels
+   * near the rim aren't cut off. Never more than a third of the canvas's shorter side (range: 0 to
+   * 100; default: 25).
    */
   lensInset: number;
   /**
    * Nodes the lens shrinks below this fraction of their plain size fade out, and are gone at two
-   * thirds of it. 0 to 1; 0 never hides nodes.
+   * thirds of it (0 = never hide nodes; range: 0 to 1; default: local 0.9, global 0.95).
    */
   lensHideScale: number;
   /**
-   * No label is drawn more than this many pixels from the lens centre: labels fade out as their
-   * node nears it, and text crossing it is cut off. 0 shows every label.
+   * How gently the lens follows the mouse (`"follow"`), and a selecting tap eases its node to the
+   * centre (`"fixed"`): the percentage of the way still to go that the lens keeps each frame at 60
+   * fps (0 = instantly; range: 0 to 95; default: local 70, global 65).
    */
-  lensLabelRadius: number;
-  /** How gently the focus lens follows the mouse, and a selecting tap on the scroll lens eases a node to the centre: 0 snaps, 0.95 drifts. */
   lensSmoothing: number;
   /**
-   * Focus lens: milliseconds to blend between the pull outside the graph and the lens inside it
-   * when the mouse crosses the edge. 0 switches at once.
+   * `"follow"` only: milliseconds to blend between the pull outside the graph and the lens inside
+   * it when the mouse crosses the edge. Labels fade in and out at the same pace (0 = at once;
+   * range: 0 to 2000; default: 500).
    */
   lensTransition: number;
   /**
-   * Scroll lens: the least gap, in pixels on screen, between the neighbours of the highlighted
-   * node, spread round it in their own order on rings as close to it as the gap allows. As many
-   * as fit go on rings a gap apart within the part of the lens that draws them in full; any left
-   * over go on rings further out, out of sight until scrolled to, the gap apart wherever they are
-   * brought into the lens centre. 0 (the default) leaves them to the physics, which then treats a
-   * highlighted node and its neighbours exactly as it does on the focus lens.
-   */
-  lensSpread: number;
-  /**
-   * Scroll lens: how far the graph moves for each pixel a finger drags it (and how far a fling
-   * carries it), as a multiple of the finger's own movement at the lens centre. 1 keeps the
-   * graph under the finger there; higher scrolls faster. 0.1 to 10.
+   * `"fixed"` only: how far the graph moves for each pixel a finger drags it (and how far a fling
+   * carries it), as a multiple of the finger's own movement at the lens centre. 1 keeps the graph
+   * under the finger there; higher scrolls faster (range: 0.1 to 10; default: 2).
    */
   scrollSpeed: number;
   /**
@@ -118,95 +130,93 @@ export interface GraphDisplayOptions {
    * node would have if the graph's area were shared out evenly. The physics spaces nodes alike in
    * a graph of any size, so fitting a big graph into the canvas would pack them ever tighter;
    * instead, a graph that would be drawn tighter than this is drawn bigger than the canvas, and
-   * the view shows part of it. Move it with the mouse at an edge (`lensEdgePan`, "focus") or by
-   * dragging ("scroll"). Only the nodes round the view are simulated; the rest hold still until
-   * the view comes near them. 0 always fits the whole graph in the canvas.
+   * the view shows part of it. Move it with the mouse at an edge (`lensEdgePan`, `"follow"`) or by
+   * dragging (`"fixed"`). Only the nodes round the view are simulated; the rest hold still until
+   * the view comes near them (0 = always fit the whole graph; range: 0 to 200; default: local 40,
+   * global 60).
    */
   nodeSpacing: number;
   /**
-   * Focus lens, on a graph bigger than the canvas (see `nodeSpacing`): how close to an edge, in
-   * pixels, the mouse has to come for the view to start moving that way, faster the nearer the
-   * edge. 0 never moves the view.
+   * `"follow"` only, on a graph bigger than the canvas (see `nodeSpacing`) or while a highlighted
+   * node's neighbours lie out of sight: how close to an edge, in pixels, the mouse has to come for
+   * the view to start moving that way, faster the nearer the edge. Never more than a third of the
+   * canvas's shorter side (0 = off; range: 0 to 200; default: 60).
    */
   lensEdgePan: number;
   /**
    * Milliseconds the highlight of a clicked (or tapped) node takes to fade in or out: its
    * neighbourhood's colours and labels, and the dimming of everything else. Clicking straight from
-   * one node to a neighbour crossfades the two neighbourhoods. 0 switches at once.
+   * one node to a neighbour crossfades the two neighbourhoods (0 = at once; range: 0 to 2000;
+   * default: local 250, global 1000).
    */
   hoverFade: number;
 }
 
 export interface GraphForceOptions {
-  /** Pulls every node towards the centre. Obsidian's slider runs from 0 to 1. */
+  /**
+   * Pulls every node towards the centre, as Obsidian's slider does (range: 0 to 1; default: 0.52).
+   */
   centreForce: number;
-  /** Pushes all nodes and tags away from one another. Obsidian's slider runs from 0 to 20. */
+  /**
+   * Pushes all nodes and tags away from one another, as Obsidian's slider does (range: 0 to 20;
+   * default: local 10, global 12).
+   */
   repelForce: number;
-  /** Pulls linked nodes towards each other. Obsidian's slider runs from 0 to 1. */
+  /**
+   * Pulls linked nodes towards each other, as Obsidian's slider does (range: 0 to 1; default: local
+   * 0.5, global 0.65).
+   */
   linkForce: number;
-  /** Length links settle at when nothing else is pulling on them. Obsidian's slider runs from 30 to 500. */
+  /**
+   * Length links settle at when nothing else is pulling on them (range: 30 to 500; default: local
+   * 30, global 250).
+   */
   linkDistance: number;
   /**
-   * While a node is highlighted, milliseconds the rest of the graph keeps moving before it eases
-   * to a stop over `hoverSettleFade`. While one is dragged, the whole graph follows
-   * `hoverFocusHold`.
+   * Milliseconds the physics takes to ease to a stop once `stopAfter` or `stopEnergy` brings it to
+   * one (0 = at once; range: 0 to 10000; default: 1000).
    */
-  hoverRestHold: number;
+  simulationStopTime: number;
   /**
-   * While a node is highlighted or dragged, milliseconds its neighbourhood keeps moving before it
-   * eases to a stop over `hoverSettleFade`. A drag restarts the clock each time the node moves.
-   */
-  hoverFocusHold: number;
-  /**
-   * Milliseconds over which the settling of a highlight, and `stopAfter` and `stopEnergy`, ease
-   * the motion down to nothing. 0 stops at once.
-   */
-  hoverSettleFade: number;
-  /**
-   * Seconds the physics runs for before it is brought to a stop (over `hoverSettleFade`, ending
-   * at this time), counted from whatever last set it going: the graph loading, a highlight
-   * beginning or ending, a drag moving a node, nodes being revealed, the lens pulling links in.
-   * The highlighted neighbourhood and the rest of the graph each stop by then at the latest. 0
-   * never stops it this way.
+   * Seconds the physics runs for before it is brought to a stop (easing out over
+   * `simulationStopTime`, so stopped by then), counted from whatever last set it going: the graph
+   * loading, a highlight beginning or ending, a drag moving a node, nodes being revealed. The
+   * highlighted neighbourhood and the rest of the graph each stop by then at the latest (0 = never;
+   * range: 0 to 60; default: 5).
    */
   stopAfter: number;
   /**
-   * Percent of its peak energy at which the physics is brought to a stop (over
-   * `hoverSettleFade`): once the nodes' kinetic energy (the sum of their squared speeds) has
+   * Percent of its peak energy at which the physics is brought to a stop (easing out over
+   * `simulationStopTime`): once the nodes' kinetic energy (the sum of their squared speeds) has
    * fallen below this share of the most it has had since whatever last set the physics going
    * (see `stopAfter`). The highlighted neighbourhood and the rest of the graph are measured and
    * stopped separately. Energy goes as speed squared, so 0.01 is a hundredth of the peak speed;
    * the first layout starts with a burst, so values much above 0.001 stop it before it has
-   * unfolded. 0 never stops it this way.
+   * unfolded (0 = never; 100 = at once; range: 0 to 100; default: 0.001).
    */
   stopEnergy: number;
 }
 
 export const defaultDisplayOptions: GraphDisplayOptions = {
   arrows: false,
-  textFadeThreshold: -1,
+  textFadeThreshold: 1,
   labelWidth: 10,
   labelBackground: 0.6,
   nodeSize: 1,
   linkThickness: 3,
-  imageSize: 2,
-  organic: true,
-  organicStyle: "cells",
+  imageSize: 1,
+  graphStyle: "cells",
   cellSize: 10,
   organicBlend: 1,
   organicGlow: 0.25,
-  lens: "auto",
+  lensMode: "auto",
   lensMagnification: 3,
-  lensReach: 1000,
+  lensReach: 500,
   lensPull: 0.4,
-  lensLinkPull: 0.2,
-  lensLinkPullRadius: 300,
-  lensInset: 24,
+  lensInset: 25,
   lensHideScale: 0.9,
-  lensLabelRadius: 120,
-  lensSmoothing: 0.7,
-  lensTransition: 400,
-  lensSpread: 0,
+  lensSmoothing: 70,
+  lensTransition: 500,
   scrollSpeed: 2,
   nodeSpacing: 40,
   lensEdgePan: 60,
@@ -218,33 +228,67 @@ export const defaultForceOptions: GraphForceOptions = {
   repelForce: 10,
   linkForce: 0.5,
   linkDistance: 30,
-  hoverRestHold: 1000,
-  hoverFocusHold: 500,
-  hoverSettleFade: 1000,
-  stopAfter: 10,
+  simulationStopTime: 1000,
+  stopAfter: 5,
   stopEnergy: 0.001,
 };
 
 /** The global graph's display defaults: the local graph's, with these changes. */
 export const globalDisplayOptions: GraphDisplayOptions = {
   ...defaultDisplayOptions,
-  nodeSize: 2,
   linkThickness: 5,
   lensMagnification: 4,
-  lensPull: 0.9,
+  lensPull: 0.85,
   nodeSpacing: 60,
   lensHideScale: 0.95,
-  lensLabelRadius: 300,
-  lensSmoothing: 0.8,
+  lensSmoothing: 65,
   hoverFade: 1000,
 };
 
 /** The global graph's force defaults: the local graph's, with these changes. */
 export const globalForceOptions: GraphForceOptions = {
   ...defaultForceOptions,
-  repelForce: 20,
-  linkForce: 0.4,
-  linkDistance: 150,
+  repelForce: 12,
+  linkForce: 0.65,
+  linkDistance: 250,
+};
+
+/**
+ * The range each number option accepts, as the comments above give it: a value outside it is
+ * clamped to it. `lensInset` and `lensEdgePan` are also kept within a third of the canvas.
+ */
+export const displayRanges: { [K in keyof GraphDisplayOptions]?: [number, number] } = {
+  textFadeThreshold: [-3, 3],
+  labelWidth: [0, 40],
+  labelBackground: [0, 1],
+  nodeSize: [0.1, 5],
+  linkThickness: [0.1, 10],
+  imageSize: [0.5, 5],
+  cellSize: [0, 60],
+  organicBlend: [0.2, 4],
+  organicGlow: [0, 1],
+  lensMagnification: [1, 16],
+  lensReach: [0, 1000],
+  lensPull: [0, 0.9],
+  lensInset: [0, 100],
+  lensHideScale: [0, 1],
+  lensSmoothing: [0, 95],
+  lensTransition: [0, 2000],
+  scrollSpeed: [0.1, 10],
+  nodeSpacing: [0, 200],
+  lensEdgePan: [0, 200],
+  hoverFade: [0, 2000],
+};
+
+/** As `displayRanges`, for the force options. */
+export const forceRanges: { [K in keyof GraphForceOptions]?: [number, number] } = {
+  centreForce: [0, 1],
+  repelForce: [0, 20],
+  linkForce: [0, 1],
+  linkDistance: [30, 500],
+  simulationStopTime: [0, 10000],
+  stopAfter: [0, 60],
+  stopEnergy: [0, 100],
 };
 
 /**

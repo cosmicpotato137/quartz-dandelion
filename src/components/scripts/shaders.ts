@@ -393,7 +393,6 @@ uniform vec3 u_bgPad;  // background padding across, up and down, corner radius 
 uniform vec4 u_bg;     // background colour, opacity
 ${VIEW}
 out vec2 v_uv;
-out vec2 v_pos;
 out vec2 v_local;
 flat out vec4 v_uvRect;
 flat out vec4 v_box;
@@ -403,8 +402,7 @@ void main() {
   // Without a background the quad is just the text's; with one it reaches past it by the padding.
   vec2 pad = u_bg.a > 0.0 ? u_bgPad.xy * a_scale : vec2(0.0);
   v_local = -pad + a_corner * (a_rect.zw + 2.0 * pad);
-  v_pos = a_rect.xy + v_local;
-  gl_Position = toClip(v_pos);
+  gl_Position = toClip(a_rect.xy + v_local);
   v_uv = mix(a_uv.xy, a_uv.zw, v_local / max(a_rect.zw, vec2(1e-3)));
   v_uvRect = a_uv;
   v_box = vec4(a_rect.zw, pad);
@@ -415,7 +413,6 @@ void main() {
 export const LABEL_FS = `#version 300 es
 precision highp float;
 in vec2 v_uv;
-in vec2 v_pos;
 in vec2 v_local;
 flat in vec4 v_uvRect;
 flat in vec4 v_box;   // text width, height, padding across, up and down (CSS pixels)
@@ -425,7 +422,6 @@ uniform sampler2D u_atlas;
 uniform vec3 u_color;
 uniform vec4 u_bg;
 uniform vec3 u_bgPad;
-uniform vec4 u_clip;  // centre x, y, radius, feather (CSS pixels); radius 0 cuts nothing
 out vec4 outColor;
 void main() {
   // Sampled before any branch, so mipmapping sees every pixel of the quad; nothing is taken from
@@ -443,14 +439,8 @@ void main() {
     float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
     b = u_bg.a * clamp(0.5 - d / max(fwidth(d), 1e-3), 0.0, 1.0);
   }
-  // A negative alpha marks a label the clip doesn't cut off (a pinned one).
-  float a = abs(v_alpha);
-  if (u_clip.z > 0.0 && v_alpha > 0.0) {
-    // No text past the label radius: fade out over the feather band just inside it.
-    a *= 1.0 - smoothstep(u_clip.z - u_clip.w, u_clip.z, distance(v_pos, u_clip.xy));
-  }
   // The text over its background, premultiplied.
-  vec4 col = vec4(u_color * t + u_bg.rgb * b * (1.0 - t), t + b * (1.0 - t)) * a;
+  vec4 col = vec4(u_color * t + u_bg.rgb * b * (1.0 - t), t + b * (1.0 - t)) * v_alpha;
   if (col.a <= 0.0) discard;
   outColor = col;
 }`;
