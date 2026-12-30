@@ -108,6 +108,8 @@ interface D3Config {
   hover?: boolean;
   /** Dim non-hovered nodes on hover */
   focusOnHover?: boolean;
+  /** With a mouse: highlight a node only by clicking it, and open it with a second click; a click elsewhere clears the highlight (local false, global true; ignored with hover off) */
+  clickToNavigate?: boolean;
   /** Touch screens: "open" opens a tapped node; "select" highlights it first and opens it on a second tap (local "open", global "select") */
   tapAction?: "open" | "select";
   /** Canvas width: pixels, or any CSS length ("100%", "40rem", "90vw") */
@@ -298,6 +300,14 @@ underneath, and also while the pointer stays within `hoverLinkSlack` pixels of o
 which highlights its own neighbourhood and runs the physics again. Other nodes on the way can't take the hover. Moving
 off every highlighted link ends the hover, which releases the pin and joins the groups back into one layout.
 
+With `clickToNavigate` (on by default for the global graph) the mouse highlights by clicking instead, as a selecting
+tap does on a touch screen: resting the mouse on a node highlights nothing; the first click on a node highlights it,
+pinned with its neighbourhood gathering round it as a hovered node's does, and a second click on it opens it. Clicking
+one of its highlighted neighbours highlights that one instead, and clicking anywhere else (empty space, or a node that
+isn't highlighted) only clears the highlight. The highlight stays wherever the mouse goes until the next click, and the
+highlighted nodes don't shift against the mouse. Set `clickToNavigate: false` for the hover described above, where a
+click opens a node at once. It does nothing with `hover: false`, nor on graphs drawn through the scripting API.
+
 - **`focus`** (default with a mouse) - as the mouse comes within `lensReach` pixels of the graph, the nodes drift
   towards it and those nearest the mouse grow, more the closer it gets. Once it's inside, the lens follows the pointer:
   the nodes under it grow and spread apart while the rest compress towards the edges. Crossing the edge crossfades
@@ -372,7 +382,8 @@ The global graph opens on the current page: it is highlighted as if hovered (its
 quartz-graph-intro gives its last intro page at the end of its finale, and it is simulated as a hovered page is (pinned,
 its neighbourhood gathering round it apart from the rest), from the moment the graph's first layout has cooled. With a
 mouse the highlight stays until the mouse moves onto the page or one of its neighbours (which
-then takes the hover) or clicks (a click off them clears it); a touch lets go of it, and on a touch screen the page is also brought
+then takes the hover) or clicks (a click off them clears it); with `clickToNavigate`, the global graph's default, only a
+click lets go of it; a touch lets go of it, and on a touch screen the page is also brought
 to the centre of the lens and followed there. The locate button (a crosshair, in the top right corner, beside the tag
 toggle) does the same at any time, keeping the zoom as it is. The home button (a house, beside it) does the same for the
 home page, `homePage` (a slug: `"index"`, the default, is the site's home page; a leading `/` and a `.md` ending are
@@ -585,6 +596,7 @@ By default, the global graph:
 - Opens in a square modal when clicking the expand button
 - Keyboard shortcut: `Ctrl/Cmd + G`
 - Opens on the current page, highlighted; a home button brings you back to it
+- A click highlights a node and a second click opens it (`clickToNavigate`); taps on a touch screen do the same
 - Zooms with the mouse wheel, a trackpad pinch or two fingers, from 25% to 400%
 - Focus on hover enabled (dims non-connected nodes)
 - External links shown as nodes

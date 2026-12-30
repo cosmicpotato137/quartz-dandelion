@@ -195,7 +195,7 @@ describe("canvas size options", () => {
     expect(find(plain, "global-graph-container")!.props.style).toBeUndefined();
   });
 
-  it("opens tapped nodes on the local graph and selects them first on the global graph", () => {
+  it("opens tapped and clicked nodes on the local graph and selects them first on the global graph", () => {
     type VNode = { props: { class?: string; "data-cfg"?: string; children?: unknown } };
     const cfgOf = (node: unknown, cls: string): D3Config | undefined => {
       if (!node || typeof node !== "object") return undefined;
@@ -222,5 +222,10 @@ describe("canvas size options", () => {
     });
     expect(cfgOf(swapped, "graph-container")!.tapAction).toBe("select");
     expect(cfgOf(swapped, "global-graph-container")!.tapAction).toBe("open");
+    // Clicks select on the global graph only, unless set.
+    expect(cfgOf(plain, "graph-container")!.clickToNavigate).toBe(false);
+    expect(cfgOf(plain, "global-graph-container")!.clickToNavigate).toBe(true);
+    const clicks = render({ globalGraph: { clickToNavigate: false } });
+    expect(cfgOf(clicks, "global-graph-container")!.clickToNavigate).toBe(false);
   });
 });

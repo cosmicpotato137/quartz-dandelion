@@ -65,8 +65,9 @@ export interface D3Config {
   /**
    * Highlight the current page as soon as the graph is drawn, as the home button does: held as if
    * it were hovered until the mouse moves onto it or one of its neighbours (or clicks: off them,
-   * that clears the highlight), or the screen is touched, and on a touch screen also brought to
-   * the centre. Defaults to false for the local graph and true for the global graph.
+   * that clears the highlight; with `clickToNavigate`, only a click lets go of it), or the screen
+   * is touched, and on a touch screen also brought to the centre. Defaults to false for the local
+   * graph and true for the global graph.
    */
   focusCurrent?: boolean;
   depth: number;
@@ -105,11 +106,24 @@ export interface D3Config {
   hover?: boolean;
   focusOnHover?: boolean;
   /**
+   * With a mouse (the "focus" lens), highlight a node only when it is clicked, as `tapAction:
+   * "select"` does for taps on a touch screen. Resting the mouse on a node highlights nothing. The
+   * first click on a node highlights it and its neighbours, and a click on it again opens it; a
+   * click on one of its highlighted neighbours highlights that one instead, and a click anywhere
+   * else (empty space, or a node that isn't highlighted) only clears the highlight. The highlight
+   * stays wherever the mouse goes. Off, resting the mouse on a node highlights it (after
+   * `display.hoverDelay`) and a click opens it at once. Ignored with `hover` off, and by graphs
+   * drawn through the scripting API (quartz-graph-intro's), whose director reacts to hovers.
+   * Defaults to false for the local graph and true for the global graph.
+   */
+  clickToNavigate?: boolean;
+  /**
    * What a tap on a node does on a touch screen (the "scroll" lens). `"open"` opens its page.
    * `"select"` highlights it and brings it into the lens, and a second tap opens it; a tap on
    * empty space brings that spot in and clears the highlight, and nothing else highlights a node
    * (scrolling doesn't highlight what passes under the centre). Defaults to `"open"` for the local
-   * graph and `"select"` for the global graph. A mouse click under the "focus" lens always opens.
+   * graph and `"select"` for the global graph. A mouse click under the "focus" lens is set by
+   * `clickToNavigate`.
    */
   tapAction?: "open" | "select";
   /**
@@ -153,6 +167,7 @@ const localGraphDefaults: D3Config = {
   removeTags: [],
   hover: false,
   focusOnHover: false,
+  clickToNavigate: false,
   tapAction: "open",
   display: defaultDisplayOptions,
   forces: defaultForceOptions,
@@ -160,8 +175,9 @@ const localGraphDefaults: D3Config = {
 
 const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
   localGraph: localGraphDefaults,
-  // The whole graph, focusing on a hovered neighbourhood, and taps select. It zooms, and it opens
-  // on the current page, highlighted, with buttons that go to the home page and back to it.
+  // The whole graph, focusing on a highlighted neighbourhood, and clicks and taps select. It zooms,
+  // and it opens on the current page, highlighted, with buttons that go to the home page and back
+  // to it.
   globalGraph: {
     ...localGraphDefaults,
     drag: true,
@@ -169,6 +185,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     depth: -1,
     removeTags: ["#"],
     focusOnHover: true,
+    clickToNavigate: true,
     tapAction: "select",
     zoom: true,
     homeButton: true,
