@@ -11,6 +11,8 @@ import script from "./scripts/graph.inline.ts";
 import {
   defaultDisplayOptions,
   defaultForceOptions,
+  globalDisplayOptions,
+  globalForceOptions,
   type GraphDisplayOptions,
   type GraphForceOptions,
 } from "./scripts/obsidian";
@@ -133,7 +135,7 @@ export interface GraphOptions {
 }
 
 const localGraphDefaults: D3Config = {
-  drag: true,
+  drag: false,
   zoom: false,
   maxZoomIn: 400,
   maxZoomOut: 25,
@@ -143,13 +145,13 @@ const localGraphDefaults: D3Config = {
   focusCurrent: false,
   depth: 1,
   scale: 1,
-  fontSize: 0.6,
+  fontSize: 1,
   showTags: true,
   tagToggle: true,
   showExternalLinks: true,
   showLinkImages: true,
   removeTags: [],
-  hover: true,
+  hover: false,
   focusOnHover: false,
   tapAction: "open",
   display: defaultDisplayOptions,
@@ -162,13 +164,18 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
   // on the current page, highlighted, with buttons that go to the home page and back to it.
   globalGraph: {
     ...localGraphDefaults,
+    drag: true,
+    hover: true,
     depth: -1,
+    removeTags: ["#"],
     focusOnHover: true,
     tapAction: "select",
     zoom: true,
     homeButton: true,
     locateButton: true,
     focusCurrent: true,
+    display: globalDisplayOptions,
+    forces: globalForceOptions,
   },
 };
 

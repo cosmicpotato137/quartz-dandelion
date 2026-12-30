@@ -141,7 +141,7 @@ describe("GraphExternalLinks emitter", () => {
       expect(configs.localGraph).toMatchObject({ depth: 1, showExternalLinks: false });
       expect(configs.globalGraph).toMatchObject({ depth: -1, showLinkImages: false });
       expect(configs.globalGraph.display).toMatchObject({ lensMagnification: 4, organic: true });
-      expect(configs.globalGraph.forces).toMatchObject({ repelForce: 20, linkDistance: 250 });
+      expect(configs.globalGraph.forces).toMatchObject({ repelForce: 20, linkDistance: 150 });
     } finally {
       await rm(output, { recursive: true, force: true });
     }

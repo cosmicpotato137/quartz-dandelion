@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   defaultDisplayOptions,
   defaultForceOptions,
+  globalDisplayOptions,
+  globalForceOptions,
   nodeRadius,
   repelStrength,
   sliderToStrength,
@@ -56,8 +58,10 @@ describe("package.json defaultOptions", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const defaults = manifest.quartz.defaultOptions;
 
-  it.each(["localGraph", "globalGraph"])("lists the same %s display and force defaults", (key) => {
-    expect(defaults[key].display).toEqual(defaultDisplayOptions);
-    expect(defaults[key].forces).toEqual(defaultForceOptions);
+  it("lists the same display and force defaults", () => {
+    expect(defaults.localGraph.display).toEqual(defaultDisplayOptions);
+    expect(defaults.localGraph.forces).toEqual(defaultForceOptions);
+    expect(defaults.globalGraph.display).toEqual(globalDisplayOptions);
+    expect(defaults.globalGraph.forces).toEqual(globalForceOptions);
   });
 });

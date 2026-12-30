@@ -207,10 +207,10 @@ export interface GraphForceOptions {
 
 export const defaultDisplayOptions: GraphDisplayOptions = {
   arrows: false,
-  textFadeThreshold: 0,
+  textFadeThreshold: -1,
   labelWidth: 10,
   nodeSize: 1,
-  linkThickness: 1,
+  linkThickness: 3,
   imageSize: 2,
   organic: true,
   organicStyle: "cells",
@@ -218,21 +218,21 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
   organicBlend: 1,
   organicGlow: 0.25,
   lens: "auto",
-  lensMagnification: 5,
-  lensReach: 50,
+  lensMagnification: 3,
+  lensReach: 1000,
   lensPull: 0.4,
-  lensLinkPull: 0.5,
-  lensLinkPullRadius: 100,
+  lensLinkPull: 0.2,
+  lensLinkPullRadius: 300,
   lensInset: 24,
   lensHideScale: 0.9,
-  lensLabelRadius: 160,
+  lensLabelRadius: 120,
   lensSmoothing: 0.7,
   lensTransition: 400,
   lensSpread: 0,
   scrollSpeed: 2,
   nodeSpacing: 40,
   lensEdgePan: 60,
-  hoverLinkSlack: 14,
+  hoverLinkSlack: 50,
   hoverShift: 1,
   hoverEdgeBias: 1,
   hoverFade: 250,
@@ -242,13 +242,38 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
 export const defaultForceOptions: GraphForceOptions = {
   centreForce: 0.52,
   repelForce: 10,
-  linkForce: 1,
-  linkDistance: 250,
+  linkForce: 0.5,
+  linkDistance: 30,
   hoverRestHold: 1000,
-  hoverFocusHold: 2000,
+  hoverFocusHold: 500,
   hoverSettleFade: 1000,
   stopAfter: 10,
   stopEnergy: 0.001,
+};
+
+/** The global graph's display defaults: the local graph's, with these changes. */
+export const globalDisplayOptions: GraphDisplayOptions = {
+  ...defaultDisplayOptions,
+  nodeSize: 2,
+  linkThickness: 5,
+  lensMagnification: 4,
+  lensPull: 0.9,
+  nodeSpacing: 60,
+  lensHideScale: 0.95,
+  lensLabelRadius: 300,
+  lensSmoothing: 0.8,
+  hoverLinkSlack: 80,
+  hoverShift: 1.5,
+  hoverEdgeBias: 5,
+  hoverFade: 1000,
+};
+
+/** The global graph's force defaults: the local graph's, with these changes. */
+export const globalForceOptions: GraphForceOptions = {
+  ...defaultForceOptions,
+  repelForce: 20,
+  linkForce: 0.4,
+  linkDistance: 150,
 };
 
 /**
