@@ -304,24 +304,3 @@ export function labelRange(distance: number, radius: number): number {
 export function labelClipFeather(radius: number): number {
   return Math.min(16, 0.25 * radius);
 }
-
-/**
- * How much of a mouse move `d` along one axis moves the hovered group against it, with the mouse
- * `offset` pixels from the canvas centre on that axis and `half` pixels from the centre to the
- * edge. A move away from the centre counts in full. A move towards it counts less the further out
- * the mouse is: all of it at the centre, so the group moves back and forth with the mouse there,
- * and less and less towards the edge, none at all on it, so near the edge the group moves inwards
- * and is never pushed out against it.
- *
- * `bias` sets how strong that is. With u the mouse's fraction of the way from the centre to the
- * edge, a move towards the centre counts 1 - bias * u^2 of itself (never below 0), and above 1 a
- * move away from the centre counts 1 + (bias - 1) * u^2, so the group is also pulled in harder
- * near an edge. 1 is the plain curve above; 0 counts every move in full; 2 stops outward moves
- * 71% of the way out and doubles inward ones at the edge.
- */
-export function shiftAlong(d: number, offset: number, half: number, bias = 1): number {
-  if (!(half > 0) || !(bias > 0)) return d;
-  const u = clamp(offset / half, -1, 1);
-  if (d * offset >= 0) return bias > 1 ? d * (1 + (bias - 1) * u * u) : d;
-  return d * Math.max(0, 1 - bias * u * u);
-}

@@ -57,14 +57,26 @@ export const ARROW_STRIDE = 9;
  * (-1 for a node without an image).
  */
 export const NODE_STRIDE = 14;
-/** top-left (2), size (2), uv rect (4), alpha (negative: not cut off by the label clip). */
-export const LABEL_STRIDE = 9;
+/**
+ * top-left (2), size (2), uv rect (4), alpha (negative: not cut off by the label clip), scale (how
+ * much the label is enlarged, which its background's padding grows with).
+ */
+export const LABEL_STRIDE = 10;
+
+/**
+ * A label's background, in CSS pixels at scale 1: how far it reaches past the text across and up
+ * and down, and the radius of its corners.
+ */
+export const LABEL_BACKGROUND_PAD: [number, number, number] = [3, 1, 3];
 
 export const SHAPE_DISC = 0;
 export const SHAPE_DIAMOND = 1;
 
 /** Anything this faint or fainter is left out of the frame. */
 const HIDDEN = 0.001;
+
+/** A label at least this opaque can be clicked or tapped, as its node can. */
+export const LABEL_HIT_ALPHA = 0.3;
 
 /**
  * How far dimmed nodes and links are faded towards the background. They are drawn in that solid,
@@ -101,6 +113,21 @@ export const CELL_WALL_REACH = 24;
  * between cells with straight walls, like bubbles packed in goo.
  */
 export type OrganicStyle = "goo" | "cells";
+
+/**
+ * Where a node's label was drawn in the last frame, for hit tests: its box (background included) in
+ * CSS pixels, how opaque it was (0: not drawn), its place in the drawing order (later labels are
+ * drawn over earlier ones), and the circle (x, y, radius) its text was cut off outside, or null.
+ */
+export interface LabelBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  alpha: number;
+  order: number;
+  clip: [number, number, number] | null;
+}
 
 /** Where a label sits in the text atlas, and its size in CSS pixels at scale 1. */
 export interface LabelRect {
@@ -163,6 +190,8 @@ export interface RenderNode {
   reveal?: number;
   /** Whether the node pops in as it fades in, growing past its size and back (see `popScale`). */
   revealPop?: boolean;
+  /** Where `buildScene` last drew the node's label (see `LabelBox`); `hitTest` reads it. */
+  labelBox?: LabelBox;
   /** True for the hovered node and its neighbours. */
   active: boolean;
   /**
@@ -195,6 +224,11 @@ export interface SceneOptions {
   arrows: boolean;
   textFadeThreshold: number;
   focusOnHover: boolean;
+  /**
+   * Opacity, 0 to 1, of the box drawn in the background colour behind each label, so labels stay
+   * readable over nodes and links. 0 draws none.
+   */
+  labelBackground?: number;
 }
 
 export interface ScenePalette {
@@ -274,6 +308,8 @@ export interface Scene {
   /** Half the width of plain lines, in CSS pixels. */
   lineHalfWidth: number;
   labelColor: RGB;
+  /** The background behind labels: colour and opacity (0: none). */
+  labelBackground: [number, number, number, number];
   /**
    * Circle (centre x, centre y, radius, in CSS pixels) outside which the renderer cuts label text
    * off, pixel by pixel; a radius of 0 cuts nothing.
@@ -307,6 +343,7 @@ export function createScene(): Scene {
     membrane: null,
     lineHalfWidth: 0,
     labelColor: [0, 0, 0],
+    labelBackground: [0, 0, 0, 0],
     labelClip: [0, 0, 0],
     layers: [createLayer(), createLayer(), createLayer()],
     labels: new InstanceBuffer(LABEL_STRIDE),
@@ -480,17 +517,12 @@ function isOver(n: RenderNode, sx: number, sy: number): boolean {
   return Math.hypot(sx - n.screen.x, sy - n.screen.y) < radiusOf(n) + 4;
 }
 
-/** The node closest to screen point (sx, sy) of those it is over that pass `accept`, or null. */
-function closestOver(
-  nodes: RenderNode[],
-  sx: number,
-  sy: number,
-  accept: (n: RenderNode) => boolean = () => true,
-): RenderNode | null {
+/** The node closest to screen point (sx, sy) of those it is over, or null. */
+function closestOver(nodes: RenderNode[], sx: number, sy: number): RenderNode | null {
   let closest: RenderNode | null = null;
   let closestDist = Infinity;
   for (const n of nodes) {
-    if (!accept(n) || !isOver(n, sx, sy)) continue;
+    if (!isOver(n, sx, sy)) continue;
     const dist = Math.hypot(sx - n.screen.x, sy - n.screen.y);
     if (dist < closestDist) {
       closest = n;
@@ -500,10 +532,30 @@ function closestOver(
   return closest;
 }
 
+/** Whether screen point (sx, sy) is on node `n`'s label as last drawn, clear enough to click. */
+function isOverLabel(n: RenderNode, sx: number, sy: number): boolean {
+  const box = n.labelBox;
+  if (!box || box.alpha < LABEL_HIT_ALPHA) return false;
+  if (sx < box.left || sx > box.right || sy < box.top || sy > box.bottom) return false;
+  // Text cut off by the label clip isn't there to click.
+  return !box.clip || Math.hypot(sx - box.clip[0], sy - box.clip[1]) <= box.clip[2];
+}
+
+/** The node whose label, as last drawn, is under screen point (sx, sy): the topmost one, or null. */
+function labelOver(nodes: RenderNode[], sx: number, sy: number): RenderNode | null {
+  let top: RenderNode | null = null;
+  for (const n of nodes) {
+    if (isOverLabel(n, sx, sy) && (!top || n.labelBox!.order > top.labelBox!.order)) top = n;
+  }
+  return top;
+}
+
 /**
- * The visible node under screen point (sx, sy), or null. Nodes get a few pixels of slack. While the
- * point is still on `held` (the hovered node), that node wins, even if another one has moved
- * closer, so hover only passes on once the pointer leaves it.
+ * The visible node under screen point (sx, sy), or whose label is (as `buildScene` last drew it),
+ * or null. Nodes get a few pixels of slack. Labels are drawn over the nodes, so a label wins over
+ * a node under it, the topmost label over the rest. While the point is still on `held` (the
+ * highlighted node) itself, though, that node wins, so a neighbour or a label drifting over it
+ * can't take a click meant for it.
  */
 export function hitTest(
   nodes: RenderNode[],
@@ -512,66 +564,7 @@ export function hitTest(
   held: RenderNode | null = null,
 ): RenderNode | null {
   if (held && isOver(held, sx, sy)) return held;
-  return closestOver(nodes, sx, sy);
-}
-
-/** Distance from point (px, py) to the segment from (ax, ay) to (bx, by). */
-export function distanceToSegment(
-  px: number,
-  py: number,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-): number {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const len2 = dx * dx + dy * dy;
-  const t = len2 > 0 ? clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0, 1) : 0;
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-/**
- * How far screen point (sx, sy) is from the nearest highlighted (active) link as drawn, straight
- * between its nodes' screen positions, in pixels; Infinity with none. Links whose nodes have both
- * vanished don't count.
- */
-export function activeLinkDistance(links: RenderLink[], sx: number, sy: number): number {
-  let best = Infinity;
-  for (const link of links) {
-    if (!link.active) continue;
-    const s = link.source.screen;
-    const t = link.target.screen;
-    if (s.visibility < 0.5 && t.visibility < 0.5) continue;
-    best = Math.min(best, distanceToSegment(sx, sy, s.x, s.y, t.x, t.y));
-  }
-  return best;
-}
-
-/**
- * The node that should be hovered with the pointer at screen point (sx, sy), given `held`, the
- * node hovered now. Off every highlighted link, this is just `hitTest`. While the pointer stays
- * within `linkSlack` pixels of a highlighted link (see `activeLinkDistance`), the hover is kept, so the
- * pointer can travel down a link; only another highlighted node (a neighbour reached along the
- * way) takes it over.
- */
-export function hoverTarget(
-  nodes: RenderNode[],
-  links: RenderLink[],
-  sx: number,
-  sy: number,
-  held: RenderNode | null,
-  linkSlack: number,
-): RenderNode | null {
-  if (
-    !held ||
-    !(linkSlack > 0) ||
-    isOver(held, sx, sy) ||
-    !(activeLinkDistance(links, sx, sy) <= linkSlack)
-  ) {
-    return hitTest(nodes, sx, sy, held);
-  }
-  return closestOver(nodes, sx, sy, (n) => n.active && n !== held) ?? held;
+  return labelOver(nodes, sx, sy) ?? closestOver(nodes, sx, sy);
 }
 
 export interface SceneInput {
@@ -594,11 +587,14 @@ export interface SceneInput {
    */
   hoverAmount?: number;
   /**
-   * Fade a highlighted node's label as far as the lens hides the node, as a plain label is.
-   * Otherwise the labels of the hovered neighbourhood show even where the lens hides their nodes.
-   * For the scroll lens's spread, which puts neighbours out of sight until they are scrolled to.
+   * Draw the highlighted neighbourhood's labels as labels are drawn with nothing highlighted: at
+   * their plain size, fading in as the lens makes their node bigger (see `textFadeThreshold`), and
+   * out as the lens hides the node and away from the lens centre. They are only spared the fading
+   * out that hides the rest of the labels behind a highlight. Otherwise highlighted labels are
+   * drawn at full strength and at least their plain size, even where the lens hides their nodes.
+   * For the scroll lens (touch screens), where those would crowd a small screen.
    */
-  fadeHiddenLabels?: boolean;
+  plainLabels?: boolean;
 }
 
 export function buildScene(input: SceneInput, scene: Scene = createScene()): Scene {
@@ -621,6 +617,7 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   };
 
   scene.labelColor = palette.dark;
+  scene.labelBackground = [...palette.light, clamp(opts.labelBackground ?? 0, 0, 1)];
   const clip = input.labelClip;
   scene.labelClip = clip && clip.radius > 0 ? [clip.x, clip.y, clip.radius] : [0, 0, 0];
   for (const layer of scene.layers) {
@@ -780,14 +777,16 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
   }
   if (hovered) pushNode(layerOf(hovered).nodes, hovered, nodeDim(hovered), palette.light);
 
+  // No label is where it was until it is drawn again.
+  for (const n of nodes) if (n.labelBox) n.labelBox.alpha = 0;
   const labelOpacity = clamp(input.labelOpacity ?? 1, 0, 1);
   if (labelOpacity <= HIDDEN && !nodes.some((n) => (n.labelPin ?? 0) > HIDDEN)) return scene;
 
-  const fadeHidden = input.fadeHiddenLabels === true;
+  const plain = input.plainLabels === true;
   for (const n of nodes) {
-    if (n !== hovered) pushNodeLabel(scene, n, opts, hover, labelOpacity, input.bounds, fadeHidden);
+    if (n !== hovered) pushNodeLabel(scene, n, opts, hover, labelOpacity, input.bounds, plain);
   }
-  if (hovered) pushNodeLabel(scene, hovered, opts, hover, labelOpacity, input.bounds, fadeHidden);
+  if (hovered) pushNodeLabel(scene, hovered, opts, hover, labelOpacity, input.bounds, plain);
 
   return scene;
 }
@@ -820,11 +819,12 @@ function hasImage(n: RenderNode): boolean {
  * Node `n`'s label, crossfaded by how far it is highlighted between its plain look and its look
  * in a hovered neighbourhood. Plain, it fades in as the lens makes its node bigger and out away
  * from the lens centre, and out altogether as far as the graph is hovered (`hover`). Highlighted,
- * it is at least its plain size and faded only by the label radius, whatever the lens is doing
- * (unless `fadeHidden`: then also as far as the lens hides its node).
- * Either way it is faded by `opacity`. A pinned label (`labelPin`) is shown regardless, as far as
- * it is pinned and its node is visible, unless its node is in the background of a hover: it fades
- * out as far as the graph is hovered and the node isn't highlighted.
+ * it is at least its plain size and faded only by the label radius, whatever the lens is doing;
+ * with `plain` (see `SceneInput.plainLabels`), it keeps its plain look instead, only not faded
+ * out by the hover. Either way it is faded by `opacity`. A pinned label (`labelPin`) is shown
+ * regardless, as far as it is pinned and its node is visible, unless its node is in the
+ * background of a hover: it fades out as far as the graph is hovered and the node isn't
+ * highlighted.
  */
 function pushNodeLabel(
   scene: Scene,
@@ -833,20 +833,23 @@ function pushNodeLabel(
   hover: number,
   opacity: number,
   bounds: SceneInput["bounds"],
-  fadeHidden = false,
+  plain = false,
 ) {
   // A node drawn as an image is its own label.
   if (hasImage(n)) return;
-  const lit = highlightOf(n);
+  const lit = plain ? 0 : highlightOf(n);
+  // How far the hover hides the label: not at all as far as its node is highlighted.
+  const hidden = hover * (1 - highlightOf(n));
   // A pinned label stays, except on a node in the background of a hover.
-  const pin = clamp(n.labelPin ?? 0, 0, 1) * (1 - hover * (1 - lit));
+  const pin = clamp(n.labelPin ?? 0, 0, 1) * (1 - hidden);
   const plainScale = labelScale(n.screen.scale);
+  const plainFade = plain ? 1 - hidden : 1 - hover;
   const plainAlpha =
-    lit < 1 && hover < 1
-      ? textAlpha(n.screen.scale, opts.textFadeThreshold) * n.screen.visibility * (1 - hover)
+    lit < 1 && plainFade > 0
+      ? textAlpha(n.screen.scale, opts.textFadeThreshold) * n.screen.visibility * plainFade
       : 0;
   const alpha = Math.max(
-    n.screen.labelRange * opacity * lerp(plainAlpha, fadeHidden ? n.screen.visibility : 1, lit),
+    n.screen.labelRange * opacity * lerp(plainAlpha, 1, lit),
     pin * n.screen.visibility,
   );
   if (alpha <= HIDDEN) return;
@@ -891,6 +894,25 @@ function pushLabel(
   // Skip a label placed wholly outside the clip circle: the renderer would cut all of it off.
   const [cx, cy, cr] = scene.labelClip;
   if (!unclipped && cr > 0 && distanceOutside(cx, cy, x, y, x + w, y + h) >= cr) return;
+  // Where it is drawn, background and all, for hit tests.
+  const box = (n.labelBox ??= {
+    left: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    alpha: 0,
+    order: 0,
+    clip: null,
+  });
+  const padX = LABEL_BACKGROUND_PAD[0] * scale;
+  const padY = LABEL_BACKGROUND_PAD[1] * scale;
+  box.left = x - padX;
+  box.top = y - padY;
+  box.right = x + w + padX;
+  box.bottom = y + h + padY;
+  box.alpha = alpha;
+  box.order = scene.labels.count;
+  box.clip = !unclipped && cr > 0 ? scene.labelClip : null;
   const o = scene.labels.alloc();
   const d = scene.labels.data;
   d[o] = x;
@@ -902,4 +924,5 @@ function pushLabel(
   d[o + 6] = rect.u1;
   d[o + 7] = rect.v1;
   d[o + 8] = unclipped ? -alpha : alpha;
+  d[o + 9] = scale;
 }

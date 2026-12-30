@@ -195,7 +195,7 @@ describe("canvas size options", () => {
     expect(find(plain, "global-graph-container")!.props.style).toBeUndefined();
   });
 
-  it("opens tapped and clicked nodes on the local graph and selects them first on the global graph", () => {
+  it("has no options for hover highlighting, nor for clicks and taps that open at once", () => {
     type VNode = { props: { class?: string; "data-cfg"?: string; children?: unknown } };
     const cfgOf = (node: unknown, cls: string): D3Config | undefined => {
       if (!node || typeof node !== "object") return undefined;
@@ -213,19 +213,14 @@ describe("canvas size options", () => {
     const render = (opts: Parameters<typeof Graph>[0]) =>
       (Graph(opts) as unknown as (props: object) => unknown)({ displayClass: "", cfg: {} });
 
+    // Every graph is click to navigate (see D3Config).
     const plain = render({});
-    expect(cfgOf(plain, "graph-container")!.tapAction).toBe("open");
-    expect(cfgOf(plain, "global-graph-container")!.tapAction).toBe("select");
-    const swapped = render({
-      localGraph: { tapAction: "select" },
-      globalGraph: { tapAction: "open" },
-    });
-    expect(cfgOf(swapped, "graph-container")!.tapAction).toBe("select");
-    expect(cfgOf(swapped, "global-graph-container")!.tapAction).toBe("open");
-    // Clicks select on the global graph only, unless set.
-    expect(cfgOf(plain, "graph-container")!.clickToNavigate).toBe(false);
-    expect(cfgOf(plain, "global-graph-container")!.clickToNavigate).toBe(true);
-    const clicks = render({ globalGraph: { clickToNavigate: false } });
-    expect(cfgOf(clicks, "global-graph-container")!.clickToNavigate).toBe(false);
+    for (const cls of ["graph-container", "global-graph-container"]) {
+      const cfg = cfgOf(plain, cls)!;
+      expect(cfg).not.toHaveProperty("hover");
+      expect(cfg).not.toHaveProperty("tapAction");
+      expect(cfg).not.toHaveProperty("clickToNavigate");
+      expect(cfg.display).not.toHaveProperty("hoverDelay");
+    }
   });
 });

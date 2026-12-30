@@ -112,13 +112,12 @@
         "showExternalLinks": true,
         "showLinkImages": true,
         "removeTags": [],
-        "hover": false,
         "focusOnHover": false,
-        "tapAction": "open",
         "display": {
           "arrows": false,
           "textFadeThreshold": -1,
           "labelWidth": 10,
+          "labelBackground": 0.6,
           "nodeSize": 1,
           "linkThickness": 3,
           "imageSize": 2,
@@ -142,11 +141,7 @@
           "scrollSpeed": 2,
           "nodeSpacing": 40,
           "lensEdgePan": 60,
-          "hoverLinkSlack": 50,
-          "hoverShift": 1,
-          "hoverEdgeBias": 1,
-          "hoverFade": 250,
-          "hoverDelay": 200
+          "hoverFade": 250
         },
         "forces": {
           "centreForce": 0.52,
@@ -178,13 +173,12 @@
         "removeTags": [
           "#"
         ],
-        "hover": true,
         "focusOnHover": true,
-        "tapAction": "select",
         "display": {
           "arrows": false,
           "textFadeThreshold": -1,
           "labelWidth": 10,
+          "labelBackground": 0.6,
           "nodeSize": 2,
           "linkThickness": 5,
           "imageSize": 2,
@@ -208,11 +202,7 @@
           "scrollSpeed": 2,
           "nodeSpacing": 60,
           "lensEdgePan": 60,
-          "hoverLinkSlack": 80,
-          "hoverShift": 1.5,
-          "hoverEdgeBias": 5,
-          "hoverFade": 1000,
-          "hoverDelay": 200
+          "hoverFade": 1000
         },
         "forces": {
           "centreForce": 0.52,

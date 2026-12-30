@@ -380,21 +380,35 @@ void main() {
   outColor = vec4(col, outer) * v_style.y;
 }`;
 
-// Labels: textured quads from the text atlas, tinted with the theme colour.
+// Labels: textured quads from the text atlas, tinted with the theme colour, each on a rounded box
+// in the background colour (when it is drawn: see `u_bg`).
 export const LABEL_VS = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 a_corner;  // 0..1
 layout(location = 1) in vec4 a_rect;    // top-left x, y, width, height (CSS pixels)
 layout(location = 2) in vec4 a_uv;      // u0, v0, u1, v1
 layout(location = 3) in float a_alpha;
+layout(location = 4) in float a_scale;
+uniform vec3 u_bgPad;  // background padding across, up and down, corner radius (CSS px at scale 1)
+uniform vec4 u_bg;     // background colour, opacity
 ${VIEW}
 out vec2 v_uv;
 out vec2 v_pos;
+out vec2 v_local;
+flat out vec4 v_uvRect;
+flat out vec4 v_box;
+flat out float v_scale;
 flat out float v_alpha;
 void main() {
-  v_pos = a_rect.xy + a_corner * a_rect.zw;
+  // Without a background the quad is just the text's; with one it reaches past it by the padding.
+  vec2 pad = u_bg.a > 0.0 ? u_bgPad.xy * a_scale : vec2(0.0);
+  v_local = -pad + a_corner * (a_rect.zw + 2.0 * pad);
+  v_pos = a_rect.xy + v_local;
   gl_Position = toClip(v_pos);
-  v_uv = mix(a_uv.xy, a_uv.zw, a_corner);
+  v_uv = mix(a_uv.xy, a_uv.zw, v_local / max(a_rect.zw, vec2(1e-3)));
+  v_uvRect = a_uv;
+  v_box = vec4(a_rect.zw, pad);
+  v_scale = a_scale;
   v_alpha = a_alpha;
 }`;
 
@@ -402,18 +416,41 @@ export const LABEL_FS = `#version 300 es
 precision highp float;
 in vec2 v_uv;
 in vec2 v_pos;
+in vec2 v_local;
+flat in vec4 v_uvRect;
+flat in vec4 v_box;   // text width, height, padding across, up and down (CSS pixels)
+flat in float v_scale;
 flat in float v_alpha;
 uniform sampler2D u_atlas;
 uniform vec3 u_color;
+uniform vec4 u_bg;
+uniform vec3 u_bgPad;
 uniform vec4 u_clip;  // centre x, y, radius, feather (CSS pixels); radius 0 cuts nothing
 out vec4 outColor;
 void main() {
+  // Sampled before any branch, so mipmapping sees every pixel of the quad; nothing is taken from
+  // outside the label's own text, where the atlas holds other labels.
+  float t = texture(u_atlas, clamp(v_uv, v_uvRect.xy, v_uvRect.zw)).a;
+  vec2 size = v_box.xy;
+  vec2 inside = step(vec2(0.0), v_local) * step(v_local, size);
+  t *= inside.x * inside.y;
+  float b = 0.0;
+  if (u_bg.a > 0.0) {
+    // A rounded box round the text, its edge smoothed over a pixel.
+    vec2 box = size * 0.5 + v_box.zw;
+    float r = min(u_bgPad.z * v_scale, min(box.x, box.y));
+    vec2 q = abs(v_local - size * 0.5) - box + r;
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    b = u_bg.a * clamp(0.5 - d / max(fwidth(d), 1e-3), 0.0, 1.0);
+  }
   // A negative alpha marks a label the clip doesn't cut off (a pinned one).
-  float a = texture(u_atlas, v_uv).a * abs(v_alpha);
+  float a = abs(v_alpha);
   if (u_clip.z > 0.0 && v_alpha > 0.0) {
     // No text past the label radius: fade out over the feather band just inside it.
     a *= 1.0 - smoothstep(u_clip.z - u_clip.w, u_clip.z, distance(v_pos, u_clip.xy));
   }
-  if (a <= 0.0) discard;
-  outColor = vec4(u_color * a, a);
+  // The text over its background, premultiplied.
+  vec4 col = vec4(u_color * t + u_bg.rgb * b * (1.0 - t), t + b * (1.0 - t)) * a;
+  if (col.a <= 0.0) discard;
+  outColor = col;
 }`;

@@ -28,7 +28,6 @@ import {
   labelRange,
   lensStrength,
   project,
-  shiftAlong,
   unproject,
   visibility,
   type Lens,
@@ -45,19 +44,17 @@ import {
   FIELD_STRIDE,
   HIGHLIGHT,
   InstanceBuffer,
+  LABEL_HIT_ALPHA,
   LABEL_STRIDE,
   NODE_STRIDE,
   RECEDING,
   SHAPE_DISC,
   applyHover,
-  activeLinkDistance,
   approach,
   buildScene,
   fieldBounds,
   layerOpacities,
-  distanceToSegment,
   hitTest,
-  hoverTarget,
   labelScale,
   layoutNodeScale,
   popScale,
@@ -472,19 +469,40 @@ describe("buildScene", () => {
     expect(scene.labels.data[3]).toBe(12);
   });
 
-  it("fades connected labels with their nodes when asked to (the scroll lens's spread)", () => {
+  it("with plainLabels, draws highlighted labels just as with nothing highlighted", () => {
     const input = setup({ focusOnHover: false });
+    input.plainLabels = true;
+    // b, a's neighbour, is small (its label half faded in) and half hidden by the lens.
+    input.nodes[1]!.screen.scale = 0.75;
+    input.nodes[1]!.screen.visibility = 0.5;
+    // Each label's alpha and height, by where its top is: under a at 15, b at 18.75, c at 115.
+    const labels = (scene: ReturnType<typeof buildScene>) => {
+      const out = new Map<number, [number, number]>();
+      for (let i = 0; i < scene.labels.count; i++) {
+        const d = scene.labels.data.subarray(i * LABEL_STRIDE, (i + 1) * LABEL_STRIDE);
+        out.set(d[1]!, [d[8]!, d[3]!]);
+      }
+      return out;
+    };
+    const plain = labels(buildScene(input));
+    expect(plain.size).toBe(3);
     applyHover(input.nodes, input.links, "a");
     input.hoveredId = "a";
-    input.fadeHiddenLabels = true;
-    // b, a's neighbour, is half hidden by the lens; a is in full view.
-    input.nodes[1]!.screen.visibility = 0.5;
-    const alphas = (scene: ReturnType<typeof buildScene>) =>
-      Array.from(scene.labels.view()).filter((_v, i) => i % LABEL_STRIDE === 8);
-    expect(alphas(buildScene(input)).sort()).toEqual([0.5, 1]);
+    const lit = labels(buildScene(input));
+    // a and b as they were; c, which isn't highlighted, hidden behind the highlight as usual.
+    expect(lit.size).toBe(2);
+    expect(lit.get(15)).toEqual(plain.get(15));
+    expect(lit.get(18.75)).toEqual(plain.get(18.75));
+    expect(lit.get(18.75)![0]).toBeLessThan(0.5);
+    expect(lit.get(18.75)![1]).toBe(9);
     // Out of sight: no label left behind.
     input.nodes[1]!.screen.visibility = 0;
-    expect(alphas(buildScene(input))).toEqual([1]);
+    expect(labels(buildScene(input)).size).toBe(1);
+    // Without plainLabels, b's label shows in full, at least its plain size.
+    input.nodes[1]!.screen.visibility = 0.5;
+    input.plainLabels = false;
+    // (at full size, it sits lower: under b's 15 px radius plus 5 px).
+    expect(labels(buildScene(input)).get(20)).toEqual([1, 12]);
   });
 
   it("never labels a node outside the label radius, hovered or not", () => {
@@ -503,6 +521,25 @@ describe("buildScene", () => {
     input.hoveredId = null;
     for (const n of input.nodes) n.screen.labelRange = 0;
     expect(buildScene(input, scene).labels.count).toBe(0);
+  });
+
+  it("puts labels on a box in the background colour, as opaque as asked, growing with them", () => {
+    const input = setup({ focusOnHover: false });
+    // Off unless asked for.
+    expect(buildScene(input).labelBackground).toEqual([...palette.light, 0]);
+    input.options.labelBackground = 0.6;
+    applyHover(input.nodes, input.links, "a");
+    input.hoveredId = "a";
+    const scene = buildScene(input);
+    expect(scene.labelBackground).toEqual([...palette.light, 0.6]);
+    // Each label carries its scale, which the box's padding grows with: its height over the
+    // text's own height at scale 1 (12 px, see renderNode).
+    for (let i = 0; i < scene.labels.count; i++) {
+      const o = i * LABEL_STRIDE;
+      expect(scene.labels.data[o + 9]).toBeCloseTo(scene.labels.data[o + 3]! / 12);
+    }
+    input.options.labelBackground = 3;
+    expect(buildScene(input).labelBackground[3]).toBe(1);
   });
 
   it("fades every label, hovered or not, by the label opacity", () => {
@@ -840,108 +877,48 @@ describe("hover and hit testing", () => {
     a.screen.visibility = 0.2;
     expect(hitTest([a, b], 5, 0, a)?.sim.id).toBe("b");
   });
-});
 
-describe("travelling down a highlighted link", () => {
-  // Hovering c highlights c, b and the b-c link, from (0, 100) to (100, 0). d sits on that link
-  // but isn't a neighbour of c.
-  function hoverC() {
+  it("finds a node by its label, as last drawn", () => {
     const input = setup();
-    const d = renderNode("d", 50, 50, red);
-    const nodes = [...input.nodes, d];
-    applyHover(nodes, input.links, "c");
-    const held = nodes[2]!;
-    const at = (x: number, y: number, h: RenderNode | null = held, slack = 14) =>
-      hoverTarget(nodes, input.links, x, y, h, slack)?.sim.id ?? null;
-    return { at };
-  }
-
-  it("measures the distance to a segment, ends included", () => {
-    expect(distanceToSegment(5, 3, 0, 0, 10, 0)).toBe(3);
-    expect(distanceToSegment(-4, 3, 0, 0, 10, 0)).toBe(5);
-    expect(distanceToSegment(13, 4, 0, 0, 10, 0)).toBe(5);
-    expect(distanceToSegment(3, 4, 0, 0, 0, 0)).toBe(5);
+    const { nodes } = input;
+    // Off a's disc (radius 10, and 4 px of slack), on its label: 40 x 12 px, centred 5 px under
+    // the node, in a box reaching 3 px past it across and 1 px up and down.
+    expect(hitTest(nodes, 18, 20)).toBeNull();
+    buildScene(input);
+    expect(hitTest(nodes, 18, 20)?.sim.id).toBe("a");
+    expect(hitTest(nodes, 22, 27.5)?.sim.id).toBe("a");
+    expect(hitTest(nodes, 24, 20)).toBeNull();
+    expect(hitTest(nodes, 18, 29)).toBeNull();
+    // A label too faint to read can't be clicked; one not drawn at all, nor can.
+    input.labelOpacity = LABEL_HIT_ALPHA / 2;
+    buildScene(input);
+    expect(hitTest(nodes, 18, 20)).toBeNull();
+    input.labelOpacity = 0;
+    buildScene(input);
+    expect(hitTest(nodes, 18, 20)).toBeNull();
+    // Nor where the label clip cuts the text off.
+    input.labelOpacity = 1;
+    input.labelClip = { x: 0, y: 0, radius: 22 };
+    buildScene(input);
+    expect(hitTest(nodes, 18, 20)).toBeNull();
+    expect(hitTest(nodes, 0, 20)?.sim.id).toBe("a");
   });
 
-  it("measures the distance to the nearest highlighted link only", () => {
-    const { nodes, links } = setup();
-    expect(activeLinkDistance(links, 50, 10)).toBe(Infinity);
-    applyHover(nodes, links, "c");
-    // a-b (y = 0) is nearer, but only b-c is highlighted.
-    expect(activeLinkDistance(links, 50, 10)).toBeCloseTo(40 / Math.SQRT2);
-    applyHover(nodes, links, "a");
-    expect(activeLinkDistance(links, 50, 10)).toBe(10);
-  });
-
-  it("keeps the hover while the pointer stays near a highlighted link", () => {
-    const { at } = hoverC();
-    expect(at(2, 98)).toBe("c");
-    // Off c, but on the link or within the slack of it.
-    expect(at(30, 70)).toBe("c");
-    expect(at(30, 80)).toBe("c");
-    // Too far from the link: the hover goes, as it did before.
-    expect(at(30, 95)).toBeNull();
-    // Without a hover, being near a link hovers nothing.
-    expect(at(30, 70, null)).toBeNull();
-    // No slack: only the node itself holds the hover.
-    expect(at(30, 70, undefined, 0)).toBeNull();
-  });
-
-  it("hands the hover to the neighbour reached along the link", () => {
-    const { at } = hoverC();
-    expect(at(88, 10)).toBe("b");
-  });
-
-  it("doesn't let a node that isn't highlighted take the hover on the way", () => {
-    const { at } = hoverC();
-    expect(at(50, 50)).toBe("c");
-    // Away from the hover, it is hovered as usual.
-    expect(at(50, 50, null)).toBe("d");
-  });
-});
-
-describe("shiftAlong", () => {
-  it("counts a move away from the centre in full", () => {
-    expect(shiftAlong(10, 50, 100)).toBe(10);
-    expect(shiftAlong(-10, -95, 100)).toBe(-10);
-  });
-
-  it("counts a move towards the centre less the closer the mouse is to the edge", () => {
-    // About the same near the centre, less and less further out, nothing at the edge.
-    expect(shiftAlong(-10, 10, 100)).toBeCloseTo(-9.9);
-    expect(shiftAlong(-10, 50, 100)).toBeCloseTo(-7.5);
-    expect(shiftAlong(10, -90, 100)).toBeCloseTo(1.9);
-    expect(shiftAlong(-10, 100, 100)).toBeCloseTo(0);
-    expect(shiftAlong(-10, 140, 100)).toBeCloseTo(0);
-    // How much more moving out shifts the group than moving in: nothing at the centre, growing
-    // towards the edge.
-    const gap = (offset: number) =>
-      Math.abs(shiftAlong(10, offset, 100)) - Math.abs(shiftAlong(-10, offset, 100));
-    expect(gap(0)).toBe(0);
-    expect(gap(20)).toBeLessThan(gap(60));
-    expect(gap(60)).toBeLessThan(gap(99));
-  });
-
-  it("leaves a move at the centre, or along a canvas with no size, alone", () => {
-    expect(shiftAlong(-10, 0, 100)).toBe(-10);
-    expect(shiftAlong(-10, 5, 0)).toBe(-10);
-  });
-
-  it("follows hoverEdgeBias", () => {
-    // 1 is the default curve.
-    expect(shiftAlong(-10, 50, 100, 1)).toBeCloseTo(shiftAlong(-10, 50, 100));
-    expect(shiftAlong(10, 50, 100, 1)).toBe(10);
-    // 0 counts every move in full.
-    expect(shiftAlong(-10, 90, 100, 0)).toBe(-10);
-    expect(shiftAlong(10, 90, 100, 0)).toBe(10);
-    // Higher stops inward moves sooner: at 1/sqrt(bias) of the way out.
-    expect(shiftAlong(-10, 50, 100, 2)).toBeCloseTo(-5);
-    expect(shiftAlong(-10, 71, 100, 2)).toBeCloseTo(0, 1);
-    expect(shiftAlong(-10, 90, 100, 2)).toBeCloseTo(0);
-    // ...and counts outward moves more near an edge, up to bias times at it.
-    expect(shiftAlong(10, 0, 100, 3)).toBe(10);
-    expect(shiftAlong(10, 50, 100, 3)).toBeCloseTo(15);
-    expect(shiftAlong(-10, -100, 100, 3)).toBeCloseTo(-30);
+  it("puts labels over nodes, and later labels over earlier ones, except on the held node", () => {
+    const input = setup();
+    const [a, b, c] = input.nodes as [RenderNode, RenderNode, RenderNode];
+    // b's label (y from -16 to -2, background and all) over a's disc; c's over a's label.
+    b.sim.radius = 10;
+    b.screen.x = 0;
+    b.screen.y = -30;
+    c.screen.x = 10;
+    c.screen.y = 5;
+    buildScene(input);
+    expect(hitTest(input.nodes, 0, -4)?.sim.id).toBe("b");
+    expect(hitTest(input.nodes, 0, -4, a)?.sim.id).toBe("a");
+    // Drawn after a's, c's label is on top.
+    expect(hitTest(input.nodes, 15, 25)?.sim.id).toBe("c");
+    expect(hitTest(input.nodes, -20, 20)?.sim.id).toBe("a");
   });
 });
 

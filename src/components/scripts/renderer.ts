@@ -33,6 +33,7 @@ import {
   CELL_STRIDE,
   CELL_WALL_REACH,
   FIELD_STRIDE,
+  LABEL_BACKGROUND_PAD,
   LABEL_STRIDE,
   LINE_STRIDE,
   NODE_STRIDE,
@@ -314,8 +315,9 @@ function setupResources(
       [1, 4, 0],
       [2, 4, 4],
       [3, 1, 8],
+      [4, 1, 9],
     ],
-    ["u_atlas", "u_color", "u_clip"],
+    ["u_atlas", "u_color", "u_clip", "u_bg", "u_bgPad"],
   );
 
   const atlas = gl.createTexture();
@@ -860,6 +862,10 @@ export function createRenderer(
         gl.uniform1i(p.u["u_atlas"] ?? null, 0);
         const c = scene.labelColor;
         gl.uniform3f(p.u["u_color"] ?? null, c[0], c[1], c[2]);
+        const bg = scene.labelBackground;
+        gl.uniform4f(p.u["u_bg"] ?? null, bg[0], bg[1], bg[2], bg[3]);
+        const [padX, padY, radius] = LABEL_BACKGROUND_PAD;
+        gl.uniform3f(p.u["u_bgPad"] ?? null, padX, padY, radius);
         const clip = scene.labelClip;
         gl.uniform4f(p.u["u_clip"] ?? null, clip[0], clip[1], clip[2], labelClipFeather(clip[2]));
         gl.bindVertexArray(p.vao);

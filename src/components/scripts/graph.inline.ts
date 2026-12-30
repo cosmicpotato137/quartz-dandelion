@@ -34,7 +34,6 @@ import {
   keepBox,
   lensStrength,
   project,
-  shiftAlong,
   unproject,
 } from "./lens";
 import { MAX_DPR, createRenderer } from "./renderer";
@@ -46,7 +45,6 @@ import {
   buildScene,
   createScene,
   hitTest,
-  hoverTarget,
   labelScale,
   layoutNodeScale,
   projectNodes,
@@ -347,17 +345,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // always off on touch screens. It has nothing to do with scrolling the scroll lens by touch
       // and drag, which always works.
       var enableDrag = config.drag;
-      // Hover effects (highlight, pinning, regrouped physics, link pull, shift against the mouse).
-      // Off, pointing at a node, pressing it or scrolling it under the lens centre highlights
-      // nothing: only a mouse dragging a node (`drag`) or a selecting tap (tapAction "select") does.
-      var enableHover = config.hover !== false;
-      // Scroll lens (touch screens): what a tap on a node does. "open" (the default) opens it.
-      // "select" brings it into the lens and highlights it, and a second tap on it opens it; a tap
-      // on a highlighted neighbour selects that one, and a tap anywhere else only clears the
-      // highlight. With nothing highlighted, a tap on empty space brings that spot in. Selecting
-      // is then the only way a node is highlighted: the centre no longer highlights whatever is
-      // scrolled under it.
-      var tapSelects = config.tapAction === "select";
+      // Every graph navigates by clicks and taps: only a click (or tap) highlights a node, pinning
+      // it and simulating its neighbourhood apart from the rest, and a click on it again opens it.
+      // A click on one of its highlighted neighbours highlights that one instead, and a click
+      // anywhere else only clears the highlight. Pointing at a node highlights nothing. On the
+      // scroll lens a selected node is also brought into the lens, and with nothing highlighted, a
+      // tap on empty space brings that spot in.
       var scale = numberOr(config.scale, 1);
       var fontSize = numberOr(config.fontSize, 0.6);
       var focusOnHover = !!config.focusOnHover;
@@ -403,6 +396,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         arrows: displayBool("arrows"),
         textFadeThreshold: displayNumber("textFadeThreshold"),
         focusOnHover: focusOnHover,
+        labelBackground: displayNumber("labelBackground", 0, 1),
       };
 
       // Labels are rasterised with the body font, so start loading it alongside the data.
@@ -597,17 +591,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           : window.matchMedia && window.matchMedia("(pointer: coarse)").matches
             ? "scroll"
             : "focus";
-      // Focus lens, with `clickToNavigate`: only a click highlights a node, as a selecting tap does on
-      // the scroll lens (tapAction "select"). The mouse resting on a node highlights nothing. The first
-      // click on a node highlights it, and a click on it again opens it; a click on one of its
-      // highlighted neighbours highlights that one instead, and a click anywhere else only clears the
-      // highlight, which otherwise stays wherever the mouse goes. Never with hover off, nor on a
-      // directed graph, whose director reacts to the mouse hovering nodes.
-      var clickSelects =
-        !directed && enableHover && config.clickToNavigate === true && lensMode === "focus";
-      // Whether resting the mouse on a node hovers it: the scroll lens hovers at its centre instead,
-      // and with clickSelects only a click highlights.
-      var mouseHovers = enableHover && lensMode === "focus" && !clickSelects;
       // How much the lens magnifies at its centre: the graph's `lensMagnification`, unless a
       // director has it magnify by another amount (see `magnify` in the handle).
       var baseMagnification = displayNumber("lensMagnification", 1, 16);
@@ -627,19 +610,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // Focus lens: pixels from the canvas edge at which the mouse starts moving the view over a
       // graph bigger than the canvas; 0 never moves it.
       var lensEdgePan = displayNumber("lensEdgePan", 0, 1000);
-      // Hovering: the hover is kept while the mouse stays this close to a highlighted link, so it
-      // can travel down the link to a neighbour, and the highlighted nodes move against the mouse
-      // by `hoverShift` of the distance it moves across the graph.
-      var hoverLinkSlack = displayNumber("hoverLinkSlack", 0);
-      var hoverShift = displayNumber("hoverShift", 0, 4);
-      // How strongly that shift favours moving the highlighted nodes away from the canvas edges
-      // (shiftAlong): 0 not at all, 1 the default curve, higher sooner and harder.
-      var hoverEdgeBias = displayNumber("hoverEdgeBias", 0, 8);
-      // Milliseconds the hover highlight (and the dimming and labels that go with it) takes to fade
-      // in or out; 0 switches at once.
+      // Milliseconds the highlight (and the dimming and labels that go with it) takes to fade in or
+      // out; 0 switches at once.
       var hoverFade = displayNumber("hoverFade", 0);
-      // Milliseconds a mouse has to stay on a node before it is highlighted; 0 highlights at once.
-      var hoverDelay = displayNumber("hoverDelay", 0);
       // Scroll lens: how far the graph moves at the centre per pixel a finger drags it.
       var scrollSpeed = displayNumber("scrollSpeed", 0.1, 10);
       // While a node is hovered, the rest of the graph moves for `restHold` ms and the hovered
@@ -869,8 +842,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var scrollFocus = null;
       var velocity = [0, 0];
       // Scroll lens: where the view is being eased to by stepView, `at()` being the world point to
-      // bring to the centre. With tapAction "select", the tapped node, followed as the physics
-      // moves it until the next touch (`hold`), or a tapped spot. A director's unfocus eases to the
+      // bring to the centre: the tapped (selected) node, followed as the physics moves it until
+      // the next touch (`hold`), or a tapped spot. A director's unfocus eases to the
       // middle of the graph as it grows, then lets the view follow the middle itself again
       // (`release`) instead of staying on an old intro-era world point. Null when not heading
       // anywhere.
@@ -1323,10 +1296,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         return [(u[0] - fit.x) / fit.k, (u[1] - fit.y) / fit.k];
       }
 
-      // --- Interaction: hover, node dragging (focus lens), graph dragging (scroll lens), taps. ---
+      // --- Interaction: clicks and taps, node dragging (focus lens), graph dragging (scroll lens). ---
 
+      // The highlighted node: the one last clicked or tapped (selected), or held by a director's
+      // focus. Called the hovered node throughout, as the physics treats it as a mouse hovering it.
       var hoveredNodeId = null;
-      // Hover changes the director has yet to hear about (node IDs, null for none), oldest first.
+      // Highlight changes the director has yet to hear about (node IDs, null for none), oldest first.
       var hoverEvents = [];
       // Whether the frame needs drawing again. Set it with invalidate, which also wakes the frame
       // loop if it is asleep.
@@ -1334,16 +1309,9 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var pointer = null;
       // The node being dragged with the focus lens.
       var dragged = null;
-      // Scroll lens: the centre of the canvas works as a mouse resting there, hovering whatever the
-      // graph brings under it, from the first touch on (a resting mouse doesn't start a hover
-      // either). Never with hover off, nor with tapAction "select", where only a tap highlights a
-      // node.
-      var centreHover = false;
-      // Whether the hovered node was set by a director's focus, which holds it, whatever is under
-      // the resting mouse or the lens centre (and on the scroll lens, at the centre). A touch
-      // lets go of it. So does the mouse, on the focus lens, once it moves onto the node or a
-      // neighbour (handing the hover to the one under it) or presses anywhere (a press off the
-      // highlighted nodes clearing the highlight); with clickSelects, only the press.
+      // Whether the hovered node was set by a director's focus (or the home or locate button),
+      // which holds it (on the scroll lens, at the centre) until the next press or touch, which
+      // lets go of it.
       var heldFocus = false;
       // The node syncPhysics last pinned.
       var pinned = null;
@@ -1364,13 +1332,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var hoverShown = 0;
       // Whether the hover highlight was still fading when the last frame was drawn.
       var highlightFading = false;
-      // Mouse hovering waits `hoverDelay` ms on a node before highlighting it (see hoverAt): the
-      // node it is waiting on (null: none), since when, the timer that wakes the frame loop to
-      // look again once the wait is up, and the node's sim node if the wait pinned it.
-      var pendingHoverId = null;
-      var pendingHoverSince = 0;
-      var pendingHoverTimer = 0;
-      var pendingHoverHeld = null;
       renderer.onRestored = invalidate;
 
       // The RenderNode being hovered, or null.
@@ -1494,67 +1455,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         simWindowStale = true;
       }
 
-      function cancelPendingHover() {
-        pendingHoverId = null;
-        if (pendingHoverTimer) {
-          clearTimeout(pendingHoverTimer);
-          pendingHoverTimer = 0;
-        }
-        // A node that is hovered or dragged by now keeps the pin that gave it.
-        var held = pendingHoverHeld;
-        pendingHoverHeld = null;
-        if (held && held !== pinned && held !== dragged && held !== followHeld) {
-          held.fx = null;
-          held.fy = null;
-        }
-      }
-
-      // A mouse is over node `id` now (null: none): hovers it once the mouse has stayed on it for
-      // `hoverDelay` ms. Every node waits, highlighted (the hovered node's neighbours) or not, and
-      // whatever is highlighted stays so while the mouse waits on another node. Staying on the
-      // hovered node keeps it, and leaving every node takes effect at once. Call it again as the
-      // mouse or the nodes move, so the wait starts over on another node.
-      function hoverAt(id) {
-        if (id === null || id === hoveredNodeId || hoverDelay <= 0) {
-          var waited = pendingHoverId !== null;
-          updateHoverInfo(id);
-          // The node waited on showed the pointer (clicking opens it): put back the cursor for
-          // what is highlighted, as updateHoverInfo does only when the hover changes.
-          if (waited) canvas.style.cursor = cursorFor(hoveredNode());
-          return;
-        }
-        var now = performance.now();
-        if (id !== pendingHoverId) {
-          cancelPendingHover();
-          pendingHoverId = id;
-          pendingHoverSince = now;
-          var waitedOn = renderById.get(id) || null;
-          canvas.style.cursor = cursorFor(waitedOn);
-          // The node holds still under the mouse while it waits, as it will once hovered, so a
-          // graph still moving (from an earlier hover, say) doesn't carry it away first.
-          if (waitedOn && waitedOn.sim.fx == null) {
-            pendingHoverHeld = waitedOn.sim;
-            pendingHoverHeld.fx = pendingHoverHeld.x;
-            pendingHoverHeld.fy = pendingHoverHeld.y;
-          }
-        }
-        var wait = pendingHoverSince + hoverDelay - now;
-        if (wait <= 0) {
-          updateHoverInfo(id);
-          return;
-        }
-        // The frame loop may be asleep by then, with nothing else moving.
-        if (!pendingHoverTimer) {
-          pendingHoverTimer = setTimeout(function () {
-            pendingHoverTimer = 0;
-            invalidate();
-          }, wait);
-        }
-      }
-
       function updateHoverInfo(newHoveredId) {
-        // Whatever sets the hover settles any wait for a mouse hover too.
-        cancelPendingHover();
         if (newHoveredId === hoveredNodeId) return;
         hoveredNodeId = newHoveredId;
         // The hovered node and its direct neighbours, simulated only against each other (and the
@@ -1573,47 +1474,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         respread();
         syncPhysics();
         warm(0.2);
-        if (lensMode === "focus") canvas.style.cursor = cursorFor(hoveredNode());
+        if (lensMode === "focus")
+          canvas.style.cursor = cursorFor(mousePoint && pickNode(mousePoint));
         invalidate();
         // Told at the start of the next frame, so a director revealing nodes in response never
         // changes what is in play halfway through drawing one.
         if (typeof director.onHover === "function") hoverEvents.push(newHoveredId);
-      }
-
-      // Moves the highlighted nodes as one, against the mouse moving from screen point `from` to
-      // `to`: by hoverShift times how far the graph point under the mouse moved, through the lens
-      // as it is now. Moving along a highlighted link keeps the link under the mouse and brings
-      // the neighbour at its end in. Works whether or not the physics has stopped. A mouse moving
-      // towards the canvas centre shifts them less than one moving away from it: by as much near
-      // the centre, by less and less towards the edges, and not at all at an edge (shiftAlong,
-      // on each axis), so near an edge they move inwards and are never pushed out against it.
-      function shiftFocus(from, to) {
-        var midX = width / 2;
-        var midY = height / 2;
-        var mx = shiftAlong(to[0] - from[0], (from[0] + to[0]) / 2 - midX, midX, hoverEdgeBias);
-        var my = shiftAlong(to[1] - from[1], (from[1] + to[1]) / 2 - midY, midY, hoverEdgeBias);
-        if (mx === 0 && my === 0) return;
-        var a = screenToWorld(from[0], from[1]);
-        var b = screenToWorld(from[0] + mx, from[1] + my);
-        var dx = (a[0] - b[0]) * hoverShift;
-        var dy = (a[1] - b[1]) * hoverShift;
-        if (!isFinite(dx) || !isFinite(dy) || (dx === 0 && dy === 0)) return;
-        for (var i = 0; i < renderNodes.length; i++) {
-          if (!renderNodes[i].active) continue;
-          var n = renderNodes[i].sim;
-          n.x += dx;
-          n.y += dy;
-          // The hovered node is pinned: move its pin with it.
-          if (n.fx != null) n.fx += dx;
-          if (n.fy != null) n.fy += dy;
-        }
-        if (focusPoint) {
-          focusPoint = [focusPoint[0] + dx, focusPoint[1] + dy];
-          simulation.focusCentre(focusPoint);
-        }
-        pullStale = true;
-        pullStirred = true;
-        invalidate();
       }
 
       // Whether clicking node `id` opens it; a director can say no.
@@ -1621,9 +1487,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         return !(typeof director.canOpen === "function" && !director.canOpen(id));
       }
 
-      // The cursor over render node `n` (or nothing): a pointer only if clicking opens it.
+      // The cursor over render node `n` (or nothing): a pointer if clicking does something with
+      // it, which is selecting it, or opening it once it is selected (unless it can't be opened).
       function cursorFor(n) {
-        return n && canOpen(n.sim.id) ? "pointer" : "";
+        return n && (n.sim.id !== hoveredNodeId || canOpen(n.sim.id)) ? "pointer" : "";
       }
 
       function openNode(n) {
@@ -1640,22 +1507,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         return [event.clientX - rect.left, event.clientY - rect.top];
       }
 
-      // The node under p. The hovered node keeps the hover for as long as the pointer is on it, so
-      // a neighbour drifting under the pointer can't take it over.
+      // The node under p, or whose label is under p. The highlighted node wins while p is on it,
+      // so a neighbour drifting over it can't take a click meant for it.
       function pickNode(p) {
         return hitTest(renderNodes, p[0], p[1], hoveredNode());
-      }
-
-      // The node to hover with the mouse at p: as pickNode, except that the hover stays put while
-      // the mouse is near one of its highlighted links, passing only to a neighbour it reaches.
-      function hoverIdAt(p) {
-        var hit = hoverTarget(renderNodes, renderLinks, p[0], p[1], hoveredNode(), hoverLinkSlack);
-        return hit ? hit.sim.id : null;
-      }
-
-      // Scroll lens: the node that would be hovered at the centre now.
-      function centreHoverId() {
-        return hoverIdAt([lens.cx, lens.cy]);
       }
 
       // Whether a press or tap on `hit` (null: empty space) is off the highlight: a node is
@@ -1686,13 +1541,10 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         mousePoint = p;
         if (event.pointerType !== "touch") mouseOver = true;
         var hit = pickNode(p);
-        // Focus lens, mouse: while a node is highlighted, a press anywhere but on a highlighted
-        // node (empty space, or a node that isn't highlighted) only clears the highlight. It
-        // neither highlights, drags nor opens the node under it. With clickSelects, a finger's too.
-        var clearsOnly =
-          lensMode === "focus" &&
-          (event.pointerType !== "touch" || clickSelects) &&
-          offHighlight(hit);
+        // Focus lens: while a node is highlighted, a press anywhere but on a highlighted node
+        // (empty space, or a node that isn't highlighted) only clears the highlight. It neither
+        // highlights, drags nor opens the node under it.
+        var clearsOnly = lensMode === "focus" && offHighlight(hit);
         // Also stops the view following the node held (see goToPage).
         releaseFocus();
         pointer = {
@@ -1722,17 +1574,14 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
               syncPhysics();
               warm(0.3);
             }
-            // With hover off, a press highlights nothing, unless it starts dragging the node. With
-            // clickSelects, a press on a node other than the highlighted one highlights it, and so
-            // doesn't open it when let go (see onPointerUp).
-            if (clickSelects && hit && hit.sim.id !== hoveredNodeId) pointer.selects = true;
-            if (enableHover || dragged) updateHoverInfo(hit ? hit.sim.id : null);
+            // A press on a node other than the highlighted one highlights it, and so doesn't open
+            // it when let go (see onPointerUp).
+            if (hit && hit.sim.id !== hoveredNodeId) pointer.selects = true;
+            updateHoverInfo(hit ? hit.sim.id : null);
           }
         } else {
-          // Scroll lens: a touch lets go of where a tap was taking the view, and (with hover on,
-          // unless taps select) wakes the hover at the centre.
+          // Scroll lens: a touch lets go of where a tap was taking the view.
           panTarget = null;
-          if (enableHover && !tapSelects) centreHover = true;
           invalidate();
         }
       }
@@ -1744,38 +1593,14 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         }
         wake();
         var p = localPoint(event);
-        var previous = mousePoint;
         mousePoint = p;
         if (!pointer || event.pointerId !== pointer.id) {
-          // Plain hovering; the focus lens follows the mouse from onWindowPointerMove.
+          // The mouse moving over the graph; the focus lens follows it from onWindowPointerMove.
           if (event.pointerType === "touch") return;
           if (!mouseOver) invalidate();
           mouseOver = true;
-          // A director's focus is kept until the mouse moves onto the node or a neighbour (with
-          // clickSelects, until a click).
-          var released = false;
-          if (heldFocus && lensMode === "focus" && !clickSelects) {
-            var over = pickNode(p);
-            if (!over || !activeIds.has(over.sim.id)) {
-              canvas.style.cursor = cursorFor(over);
-              return;
-            }
-            releaseFocus();
-            released = true;
-            if (!mouseHovers) updateHoverInfo(null);
-          }
-          if (!mouseHovers) {
-            // Still show that nodes are clickable, without any hover effect. The scroll lens
-            // hovers at the centre, not under the mouse, and with clickSelects a click highlights.
-            canvas.style.cursor = cursorFor(pickNode(p));
-            return;
-          }
-          var before = hoveredNodeId;
-          hoverAt(hoverIdAt(p));
-          // Not when the mouse has only just reached a held focus, from wherever it was.
-          if (previous && !released && hoveredNodeId !== null && hoveredNodeId === before) {
-            shiftFocus(previous, p);
-          }
+          // Pointing at a node only shows that it can be clicked: a click highlights it.
+          canvas.style.cursor = cursorFor(pickNode(p));
           return;
         }
 
@@ -1812,7 +1637,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           !pointer.stopsFling &&
           !pointer.clearsOnly &&
           event.timeStamp - pointer.startTime < 500;
-        // With clickSelects, whether the press highlighted the node under it, rather than finding it
+        // Focus lens: whether the press highlighted the node under it, rather than finding it
         // highlighted already.
         var selected = !!pointer.selects;
         // A pause before letting go cancels the fling.
@@ -1831,7 +1656,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         }
         if (event.type === "pointerup" && tap) {
           var hit = pickNode(p);
-          if (lensMode === "scroll" && tapSelects) {
+          if (lensMode === "scroll") {
             if (hit && hit.sim.id === hoveredNodeId) {
               // The second tap on a selected node opens it.
               openNode(hit.sim);
@@ -1863,28 +1688,14 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
               }
             }
             if (panTarget) velocity = [0, 0];
-          } else if (hit && !(clickSelects && (selected || hit.sim.id !== hoveredNodeId))) {
-            // Otherwise a tap (or click) opens the node under it, and does nothing else: the
-            // scroll lens is moved around by touch and drag. With clickSelects, only a click on
-            // the node that was already highlighted opens it.
+          } else if (hit && !selected && hit.sim.id === hoveredNodeId) {
+            // Focus lens: a click on the node that was highlighted already opens it. The press
+            // highlighted any other node (see onPointerDown), and the highlight stays.
             openNode(hit.sim);
           }
         }
-        // The scroll lens's centre keeps its hover after the finger lifts, and a selection stays
-        // until the next tap, as a click's does on the focus lens with clickSelects. Otherwise a
-        // finger on the focus lens, or a node dragged with hover off, lets go of its highlight.
-        if (
-          lensMode !== "scroll" &&
-          !clickSelects &&
-          (event.pointerType === "touch" || !enableHover)
-        ) {
-          updateHoverInfo(null);
-        }
-        // Without hover, a mouse still resting on a node keeps the pointer cursor.
-        if (!mouseHovers && event.pointerType !== "touch") {
-          var under = cursorFor(pickNode(p));
-          if (under) canvas.style.cursor = under;
-        }
+        // A mouse still resting on a node shows whether clicking it does something now.
+        if (event.pointerType !== "touch") canvas.style.cursor = cursorFor(pickNode(p));
         invalidate();
       }
 
@@ -1977,8 +1788,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         mousePoint = null;
         mouseOver = false;
         invalidate();
-        if (lensMode === "scroll") canvas.style.cursor = "";
-        else if (!heldFocus && !clickSelects) hoverAt(null);
+        // The highlight stays wherever the mouse goes.
+        canvas.style.cursor = "";
       }
 
       // The focus lens watches the mouse across the whole page, so it can start working before
@@ -2072,9 +1883,11 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         labelClip: labelClip,
         labelOpacity: 0,
         hoverAmount: 0,
-        // The scroll lens's spread puts neighbours out of sight on purpose (see spreadFor): their
-        // labels go with them, rather than crowding the rim.
-        fadeHiddenLabels: lensMode === "scroll" && lensSpread > 0,
+        // On the scroll lens (touch screens), a highlighted neighbourhood's labels come and go
+        // with the lens as every label does with nothing highlighted, rather than crowding the
+        // small screen, or showing where the lens has hidden their nodes (or the spread put them
+        // out of sight).
+        plainLabels: lensMode === "scroll",
       };
 
       // Focus lens: keeps the nodes revealed during the current hover (a page budding off the
@@ -2301,8 +2114,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var followId = null;
       var followSpeed = 0;
       var followBox = null;
-      // Whether following moved a node this frame, so the node under the mouse may have changed.
-      var followMoved = false;
       // Set by a director to have the focus lens behave as if the mouse were outside the canvas
       // (see `lensOutside` in the handle): { box: [half width, half height] or null, pull }.
       var lensOutside = null;
@@ -2712,7 +2523,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // `followSpeed` screen pixels a second. While it follows, the physics doesn't move it. A
       // hovered or dragged node stays put, and with the mouse away the physics has it back.
       function followMouse(dt) {
-        followMoved = false;
+        var followMoved = false;
         var n = followId !== null && isInPlay(followId) ? simById.get(followId) : null;
         if (
           !n ||
@@ -2889,11 +2700,11 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           return lensMode;
         },
         /**
-         * Clears a hover or tap selection. On the scroll lens, also eases back to the middle of
-         * the graph and stops any fling, leaving the plain fitted graph without a spread.
+         * Clears the highlight (a click or tap selection, or a focus). On the scroll lens, also
+         * eases back to the middle of the graph and stops any fling, leaving the plain fitted graph
+         * without a spread.
          */
         unfocus: function () {
-          centreHover = false;
           heldFocus = false;
           viewFollow = null;
           updateHoverInfo(null);
@@ -2902,15 +2713,14 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           invalidate();
         },
         /**
-         * Highlights node `id` (in play) as a hover or a tap selection does, whatever is under the
-         * mouse or the lens centre, and simulates it as one too: the node is pinned and its
-         * neighbourhood simulated apart from the rest. On the scroll lens it is brought to the
-         * centre as a selecting tap brings a node, and followed until the next touch; the focus
-         * lens leaves the view as it is. Highlighted while the graph's first layout forms, it is
-         * simulated so only once that has cooled. A touch lets go of it; with a mouse, only
-         * moving onto the node or one of its neighbours (which hovers that one), or pressing
-         * (which, off them, clears the highlight), does; with `clickToNavigate`, only pressing.
-         * Null clears it, as `unfocus` does.
+         * Highlights node `id` (in play) as a click or tap selecting it does, and simulates it as
+         * one too: the node is pinned and its neighbourhood simulated apart from the rest. On the
+         * scroll lens it is brought to the centre as a selecting tap brings a node, and followed
+         * until the next touch; the focus lens leaves the view as it is. Highlighted while the
+         * graph's first layout forms, it is simulated so only once that has cooled. The next press
+         * or touch lets go of it, and goes on as it would have with the node selected: a click on
+         * it opens it, one on a neighbour selects that one, and one anywhere else clears the
+         * highlight. Null clears it, as `unfocus` does.
          */
         focus: function (id) {
           if (id == null) {
@@ -2919,7 +2729,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           }
           var n = renderById.get(id);
           if (!n || !isInPlay(id)) return;
-          centreHover = false;
           heldFocus = true;
           updateHoverInfo(id);
           // Also when it was hovered already, so updateHoverInfo changed nothing.
@@ -3163,7 +2972,7 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         updateSimWindow();
         // While hovering or dragging, the rest of the graph and then the hovered group ease to a
         // stop; each drag move restarts the clock. Once both have, the physics isn't stepped at
-        // all; the hovered group still moves against the mouse (shiftFocus).
+        // all.
         if (dragged && pointer) {
           // Re-pin every frame, so the held node sits exactly under the pointer.
           var w = screenToWorld(pointer.last[0], pointer.last[1]);
@@ -3234,23 +3043,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
           // Nodes revealed out of sight come in the first time they are on the canvas.
           if (unseen.size > 0) showSeen();
           if (revealWaits.length > 0) settleRevealWaits();
-          // Nodes and the lens move under a resting mouse too, so check what it is over now. The
-          // scroll lens's mouse rests at the centre, with the graph dragged and flung beneath it.
-          // A followed node reaching the mouse is hovered without the mouse moving. A director's
-          // focus holds the highlight, whatever is under either; with clickSelects, only clicks
-          // change it.
-          if (!heldFocus) {
-            if (lensMode === "scroll") {
-              if (centreHover) updateHoverInfo(centreHoverId());
-            } else if (
-              !clickSelects &&
-              (hoveredNodeId !== null || pendingHoverId !== null || (followMoved && enableHover)) &&
-              mousePoint &&
-              !pointer
-            ) {
-              hoverAt(hoverIdAt(mousePoint));
-            }
-          }
           // Fade the highlight towards whatever is hovered now (at once with no hoverFade: the
           // step is then infinite, or NaN, and approach lands on the target).
           var fadeStep = dt / hoverFade;
@@ -3289,7 +3081,6 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       }
       function teardown() {
         stopAnimation = true;
-        cancelPendingHover();
         simulation.stop();
         // A director waiting on a reveal isn't left waiting for ever.
         for (var w = 0; w < revealWaits.length; w++) revealWaits[w].resolve();
