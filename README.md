@@ -73,70 +73,61 @@ ExternalPlugin.Graph({
 
 ## Configuration Options
 
-```typescript
-interface D3Config {
-  drag: boolean; // Click and drag nodes to move them; always off on touch screens (default: local false, global true)
-  zoom: boolean; // Zoom in and out with the mouse wheel, a trackpad pinch or two fingers (default: local false, global true)
-  maxZoomIn?: number; // How far the graph zooms in, as a percentage of its initial size (range: 100 to 1600; default: 400)
-  maxZoomOut?: number; // How far the graph zooms out, as a percentage of its initial size (range: 1 to 100; default: 25)
-  homeButton?: boolean; // Show a home button that highlights and centers `homePage` (default: local false, global true)
-  homePage?: string; // The slug of the page the home button centers on (default: "index")
-  locateButton?: boolean; // Show a button that highlights and centers the current page (default: local false, global true)
-  focusCurrentOnOpen?: boolean; // Highlight the current page when the graph opens (default: local false, global true)
-  depth: number; // Depth of connections to show (-1 = all connections; range: -1 or more; default: local 1, global -1)
-  scale: number; // How spread out the graph is under the lens (range: 0.1 to 3; default: 1)
-  fontSize: number; // Node label font size, as a multiple of 15px (range: 0.2 to 2; default: 1)
-  showTags: boolean; // Show tags as nodes. On a tag page, the tag is always shown (default: true)
-  tagToggle: boolean; // Show a button to hide tags and recompute the graph. On a tag page, the tag is always shown (default: true)
-  showExternalLinks: boolean; // Show external (http/https) links as diamond nodes (default: true)
-  showLinkImages?: boolean; // Draw a node as an image instead of a label when a link to it wraps an image (default: true)
-  focusNodes?: boolean; // Whether nodes can be focused: on, a click/tap highlights a node and dims the rest, and a second click opens it; off, a click opens it straight away (default: local false, global true)
-  width?: number | string; // Canvas width as a CSS length ("400px", "100%", "40rem", "90vw"; default: local the sidebar's width, up to 24rem; global min(80vw, 80vh))
-  height?: number | string; // Canvas height as a CSS length ("400px", "100%", "40rem", "90vh"; default: the same as the width)
-  display: {
-    arrows: boolean; // Draw arrowheads to indicate link direction (default: false)
-    textFadeThreshold: number; // How much a node must be enlarged on screen, as a power of 2, before its label shows. A lower threshold shows labels on smaller nodes (range: -3 to 3; default: 1)
-    labelWidth: number; // The width of a label, in ems, before the text wraps to the next line (0 = never; range: 0 to 40; default: 10)
-    labelBackground: number; // Opacity of the box in the background color behind labels (0 = no background; range: 0 to 1; default: 0.6)
-    nodeSize: number; // Node size multiplier (range: 0.1 to 5; default: 1)
-    linkThickness: number; // Link thickness multiplier (range: 0.1 to 10; default: local 3, global 5)
-    imageSize: number; // How much bigger a node is drawn with an image than without (range: 0.5 to 5; default: 1)
-    graphStyle: "cells" | "goo" | "none"; // The rendering style of the graph: a membrane divided into cells, a smooth membrane, or plain lines (default: "cells")
-    cellSize: number; // With graphStyle "cells", pixels each cell reaches past its node (range: 0 to 60; default: 10)
-    organicBlend: number; // How far apart shapes need to be before they start melting together (range: 0.2 to 4; default: 1)
-    organicGlow: number; // Opacity of the halo around the membrane (0 = no halo; range: 0 to 1; default: 0.25)
-    lensMode: "auto" | "fixed" | "follow"; // Whether the lens follows the mouse ("follow") or stays centered on the canvas while the graph is dragged under it ("fixed"). "auto" chooses by device (default: "auto")
-    lensMagnification: number; // How much larger nodes are at the lens center (1 = no lens; range: 1 to 16; default: local 3, global 4)
-    lensReach: number; // Pixels outside the graph at which the mouse starts drawing nodes towards it (0 = off; range: 0 to 1000; default: 500)
-    lensPull: number; // How strongly nodes move towards the mouse when it is outside the canvas (range: 0 to 0.9; default: local 0.4, global 0.85)
-    lensInset: number; // Pixels from the canvas edge to keep nodes (range: 0 to 100; default: 25)
-    lensHideScale: number; // How small, as a fraction of its plain size, the lens can shrink a node before it starts to disappear (0 = never; range: 0 to 1; default: local 0.9, global 0.95)
-    lensSmoothing: number; // How gently the lens follows the mouse: the percentage of the way still to go it keeps each frame (0 = instantly; range: 0 to 95; default: local 70, global 65)
-    lensTransition: number; // Milliseconds to blend the lens in or out when the mouse enters or leaves the canvas (0 = at once; range: 0 to 2000; default: 500)
-    scrollSpeed: number; // How fast the graph moves under a finger when lensMode is "fixed" (range: 0.1 to 10; default: 2)
-    nodeSpacing: number; // The least space in pixels that each node occupies. A graph that would otherwise be tighter spills off the canvas (0 = always fit; range: 0 to 200; default: local 40, global 60)
-    lensEdgePan: number; // Pixels from the edge of the canvas at which the mouse moves the view (0 = off; range: 0 to 200; default: 60)
-    hoverFade: number; // Milliseconds that the highlight of a clicked node takes to fade in or out (0 = at once; range: 0 to 2000; default: local 250, global 1000)
-  };
-  forces: {
-    centreForce: number; // Pull nodes towards the center (range: 0 to 1; default: 0.52)
-    repelForce: number; // Push nodes and tags away from one another (range: 0 to 20; default: local 10, global 12)
-    linkForce: number; // Pull linked nodes towards each other (range: 0 to 1; default: local 0.5, global 0.65)
-    linkDistance: number; // Length that links settle at (range: 30 to 500; default: local 30, global 250)
-    simulationStopTime: number; // Milliseconds the simulation takes to ease to a stop once stopAfter or stopEnergy is hit (0 = at once; range: 0 to 10000; default: 1000)
-    stopAfter: number; // Seconds before the simulation is brought to a stop (0 = never; range: 0 to 60; default: 5)
-    stopEnergy: number; // Percent of its peak energy the simulation must fall to before being brought to a stop (0 = never, 100 = at once; range: 0 to 100; default: 0.001)
-  };
-}
+Each option goes under `localGraph` or `globalGraph`, so the two graphs are set separately; those
+written `display.x` or `forces.x` go in that graph's `display` or `forces` group. A default
+written `1` (global `-1`) differs between the local and the global graph. A number outside its
+range is clamped to it.
 
-interface GraphOptions {
-  localGraph?: PartialD3Config; // Local page graph config
-  globalGraph?: PartialD3Config; // Global graph config
-}
-```
-
-A default given as "local X, global Y" differs between the local and global graph. Number options outside their
-range are clamped to it.
+| Option                      | Default                                                     | Range                               | Description                                                                                                                                                                                                                 |
+| --------------------------- | ----------------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `depth`                     | `1` (global `-1`)                                           | -1 or more                          | How many links from the current page to show. -1 shows every page.                                                                                                                                                          |
+| `focusNodes`                | `false` (global `true`)                                     |                                     | On, a click (or tap) on a node highlights it and dims everything not linked to it, and a second click opens it. Off, a click opens it straight away (see Lens).                                                             |
+| `drag`                      | `false` (global `true`)                                     |                                     | Click and drag nodes to move them with a mouse. Always off on touch screens, where dragging scrolls the graph.                                                                                                              |
+| `zoom`                      | `false` (global `true`)                                     |                                     | Zoom with the mouse wheel, a trackpad pinch or two fingers (see Zooming). Off, the wheel scrolls the page.                                                                                                                  |
+| `maxZoomIn`                 | `400`                                                       | 100 to 1600                         | With `zoom`, how far the graph zooms in, as a percentage of the size it is first drawn at.                                                                                                                                  |
+| `maxZoomOut`                | `25`                                                        | 1 to 100                            | With `zoom`, how far the graph zooms out, as a percentage of the size it is first drawn at.                                                                                                                                 |
+| `homeButton`                | `false` (global `true`)                                     |                                     | Show a home button that highlights `homePage`, centres it and zooms back to the first size.                                                                                                                                 |
+| `homePage`                  | `"index"`                                                   |                                     | The slug of the page the home button goes to. A leading `/` and a `.md` ending are ignored.                                                                                                                                 |
+| `locateButton`              | `false` (global `true`)                                     |                                     | Show a button that highlights and centres the current page.                                                                                                                                                                 |
+| `focusCurrentOnOpen`        | `false` (global `true`)                                     |                                     | Highlight the current page when the graph opens, and centre the view on it.                                                                                                                                                 |
+| `showTags`                  | `true`                                                      |                                     | Show tags as nodes. On a tag page, the tag is always shown.                                                                                                                                                                 |
+| `tagToggle`                 | `true`                                                      |                                     | Show a button that hides tags and recomputes the graph. On a tag page, the tag is always shown.                                                                                                                             |
+| `showExternalLinks`         | `true`                                                      |                                     | Show external (http/https) links as hollow diamond nodes (see External Links).                                                                                                                                              |
+| `showLinkImages`            | `true`                                                      |                                     | Draw a node as an image when a link to it wraps an image (see Image Links).                                                                                                                                                 |
+| `scale`                     | `1`                                                         | 0.1 to 3                            | How spread out the graph is before the lens is applied: above 1 spreads it out, below 1 packs it in.                                                                                                                        |
+| `fontSize`                  | `1`                                                         | 0.2 to 2                            | Label font size, as a multiple of 15px.                                                                                                                                                                                     |
+| `width`                     | the sidebar's width, up to 24rem (global `min(80vw, 80vh)`) | a number of pixels, or a CSS length | Canvas width (see Canvas Size).                                                                                                                                                                                             |
+| `height`                    | the same as the width                                       | a number of pixels, or a CSS length | Canvas height (see Canvas Size).                                                                                                                                                                                            |
+| `display.arrows`            | `false`                                                     |                                     | Draw arrowheads showing which way each link points.                                                                                                                                                                         |
+| `display.textFadeThreshold` | `1`                                                         | -3 to 3                             | How much a node must be enlarged on screen, as a power of 2, before its label shows. A lower threshold shows labels on smaller nodes.                                                                                       |
+| `display.labelWidth`        | `10`                                                        | 0 to 40                             | The widest a line of a label may be, in ems, before the text wraps onto the next line. 0 never wraps.                                                                                                                       |
+| `display.labelBackground`   | `0.6`                                                       | 0 to 1                              | Opacity of the box in the background colour behind each label. 0 draws no box.                                                                                                                                              |
+| `display.nodeSize`          | `1`                                                         | 0.1 to 5                            | Node size multiplier: the plain size that the lens magnifies or shrinks.                                                                                                                                                    |
+| `display.linkThickness`     | `3` (global `5`)                                            | 0.1 to 10                           | Link thickness multiplier.                                                                                                                                                                                                  |
+| `display.imageSize`         | `1`                                                         | 0.5 to 5                            | How much bigger a node drawn as an image is than a plain node with the same links.                                                                                                                                          |
+| `display.graphStyle`        | `"cells"`                                                   | `"cells"`, `"goo"` or `"none"`      | `"cells"`: a membrane divided into polygonal cells by straight walls. `"goo"`: a smooth membrane. `"none"`: plain lines (see Organic Rendering).                                                                            |
+| `display.cellSize`          | `10`                                                        | 0 to 60                             | `"cells"` only: pixels each cell reaches past its node. Bigger cells meet more neighbours, so more walls.                                                                                                                   |
+| `display.organicBlend`      | `1`                                                         | 0.2 to 4                            | How far apart shapes start melting together, as a multiple of the default. Lower it if a dense graph looks spongy.                                                                                                          |
+| `display.organicGlow`       | `0.25`                                                      | 0 to 1                              | Opacity of the soft halo around the membrane. The highlight has none. 0 draws no halo.                                                                                                                                      |
+| `display.lensMode`          | `"auto"`                                                    | `"auto"`, `"follow"` or `"fixed"`   | `"follow"`: the lens follows the mouse. `"fixed"`: it stays at the centre of the canvas and the graph is dragged under it. `"auto"` picks `"fixed"` on touch screens and `"follow"` otherwise (see Lens).                   |
+| `display.lensMagnification` | `3` (global `4`)                                            | 1 to 16                             | How much bigger nodes are at the lens centre than in the plain layout. Higher spreads out the area under the lens more and squeezes the rest harder against the rim. 1 turns the lens off.                                  |
+| `display.lensReach`         | `500`                                                       | 0 to 1000                           | `"follow"` only: how many pixels outside the graph the mouse starts drawing nodes towards itself. The pull grows from nothing at this distance to `lensPull` at the graph's edge. 0 turns the pull off.                     |
+| `display.lensPull`          | `0.4` (global `0.85`)                                       | 0 to 0.9                            | `"follow"` only: how strongly nodes move towards a mouse approaching from outside. Space contracts towards the point on the edge nearest the mouse, and the nodes nearest it grow.                                          |
+| `display.lensInset`         | `25`                                                        | 0 to 100                            | Pixels between the canvas edge and the box nodes are kept in (at most a third of the canvas). Raise it if node edges still touch the border.                                                                                |
+| `display.lensHideScale`     | `0.9` (global `0.95`)                                       | 0 to 1                              | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it is gone at two thirds of it. 0 never hides nodes.                                                                              |
+| `display.lensSmoothing`     | `70` (global `65`)                                          | 0 to 95                             | How gently the `"follow"` lens follows the mouse, and a tap on the `"fixed"` lens brings its node to the centre: the percentage of the way still to go that the lens keeps each frame (at 60 fps). 0 snaps to it.           |
+| `display.lensTransition`    | `500`                                                       | 0 to 2000                           | `"follow"` only: milliseconds the lens takes to blend in or out as the mouse crosses the edge of the graph. Labels fade in and out at the same pace. 0 switches at once.                                                    |
+| `display.scrollSpeed`       | `2`                                                         | 0.1 to 10                           | `"fixed"` only: how far the graph moves for each pixel a finger drags it (and how far a fling carries it), at the centre of the lens. 1 keeps the graph under the finger.                                                   |
+| `display.nodeSpacing`       | `40` (global `60`)                                          | 0 to 200                            | The least room the graph gives each node, in pixels. A graph that would be drawn tighter is drawn bigger than the canvas, and the view shows part of it (see Big graphs). 0 always fits the whole graph in the canvas.      |
+| `display.lensEdgePan`       | `60`                                                        | 0 to 200                            | `"follow"` only, on a graph bigger than the canvas or while a highlighted node's neighbours lie out of sight: how close to an edge, in pixels, the mouse has to come for the view to move that way. 0 never moves the view. |
+| `display.hoverFade`         | `250` (global `1000`)                                       | 0 to 2000                           | Milliseconds the highlight of a clicked node takes to fade in and out: its neighbourhood's colours and labels, and the dimming of the rest. 0 switches at once.                                                             |
+| `forces.centreForce`        | `0.52`                                                      | 0 to 1                              | Pull nodes towards the centre.                                                                                                                                                                                              |
+| `forces.repelForce`         | `10` (global `12`)                                          | 0 to 20                             | Push nodes and tags away from one another.                                                                                                                                                                                  |
+| `forces.linkForce`          | `0.5` (global `0.65`)                                       | 0 to 1                              | Pull linked nodes towards each other.                                                                                                                                                                                       |
+| `forces.linkDistance`       | `30` (global `250`)                                         | 30 to 500                           | The length that links settle at.                                                                                                                                                                                            |
+| `forces.simulationStopTime` | `1000`                                                      | 0 to 10000                          | Milliseconds the physics takes to ease to a stop once `stopAfter` or `stopEnergy` stops it. 0 stops it at once.                                                                                                             |
+| `forces.stopAfter`          | `5`                                                         | 0 to 60                             | Seconds the physics runs before it is brought to a stop, counted from whatever last set it going: the graph loading, a highlight beginning or ending, a drag, or nodes being revealed. 0 never stops it this way.           |
+| `forces.stopEnergy`         | `0.001`                                                     | 0 to 100                            | Percent of its peak energy at which the physics is brought to a stop (see Stopping the physics). 0 never stops it this way; 100 stops it at once.                                                                           |
 
 Long titles wrap. No line of a label is wider than `display.labelWidth` times the font size (10 by default, about 20
 characters), so a longer title breaks at spaces onto lines of about the same length, centred under its node. A word too
@@ -168,12 +159,8 @@ crisp. Nodes and links that aren't highlighted are faded towards the background 
 
 Every node also grows with its number of links, starting from the first one, up to a cap.
 
-| Option                 | Default   | Description                                                                                                        |
-| ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------ |
-| `display.graphStyle`   | `"cells"` | `"cells"`: goo divided into polygonal cells by straight walls. `"goo"`: smooth goo. `"none"`: plain lines.         |
-| `display.cellSize`     | `10`      | `"cells"` only: pixels each cell reaches past its node, 0 to 60. Bigger cells meet more neighbours, so more walls. |
-| `display.organicBlend` | `1`       | How far apart shapes start melting together, as a multiple of the default, 0.2 to 4.                               |
-| `display.organicGlow`  | `0.25`    | Opacity of the soft halo around the membrane, 0 to 1. The highlight has none.                                      |
+Its options are `display.graphStyle`, `display.cellSize`, `display.organicBlend` and `display.organicGlow` (see
+Configuration Options).
 
 ```yaml title="quartz.config.yaml"
 plugins:
@@ -312,35 +299,12 @@ local graph far from it) it does nothing. `focusCurrentOnOpen`, `locateButton` a
 Every graph button shows what it does in a tooltip below it, on screens that can hover, and when focused from the
 keyboard. The local graph's button that opens the global graph is drawn as an "expand" arrow pair.
 
-### Tuning the lens
+### Stopping the physics
 
-All of these go under `display`, separately for `localGraph` and `globalGraph`.
-
-| Setting             | Default               | What it does                                                                                                                                                                                                                                                                                                                                                                          |
-| ------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lensMode`          | `"auto"`              | `"follow"`, `"fixed"`, or `"auto"` to pick by device.                                                                                                                                                                                                                                                                                                                                 |
-| `lensMagnification` | `3` (global `4`)      | How much bigger nodes are at the lens centre than in the plain layout, 1 to 16. Higher is a stronger zoom: the area under the lens spreads out more and the rest is squeezed harder against the rim. At 1 the lens does nothing.                                                                                                                                                      |
-| `lensReach`         | `500`                 | `follow` only. How many pixels outside the graph the mouse starts drawing nodes towards itself, 0 to 1000. The pull grows linearly from nothing at this distance to `lensPull` at the graph's edge. Inside, the lens magnifies instead, easing over without a jump. 0 turns the pull off.                                                                                             |
-| `lensPull`          | `0.4` (global `0.85`) | `follow` only. How strongly nodes move towards a mouse approaching from outside, 0 to 0.9. The lens runs in reverse: space contracts towards the point on the edge nearest the mouse, so nodes in the middle of the graph move furthest. Nodes grow by the inverse of the centre contraction nearest the mouse, easing back to normal size at the far rim.                            |
-| `lensInset`         | `25`                  | Pixels between the canvas edge and the box nodes are confined to, 0 to 100 (and at most a third of the canvas). Raise it if node edges still touch the border. Labels are also kept inside the canvas: they slide in from the sides and move above nodes near the bottom.                                                                                                             |
-| `lensHideScale`     | `0.9` (global `0.95`) | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it's gone at two thirds of it, 0 to 1. Higher hides more of the rim; 0 never hides nodes. Hiding grows with `lensMagnification`, since a stronger lens squeezes the rim harder.                                                                                                             |
-| `lensSmoothing`     | `70` (global `65`)    | How gently the `follow` lens follows the mouse and fades in and out, and how gently a tap on the `fixed` lens brings the selected node to the centre: the percentage of the way still to go that the lens keeps each frame (at 60 fps), 0 to 95. 0 snaps to it, 95 drifts slowly after it.                                                                                            |
-| `lensTransition`    | `500`                 | `follow` only. Milliseconds the lens takes to blend between the pull outside the graph and the magnifying lens inside it when the mouse crosses the edge, 0 to 2000. The two layouts are crossfaded, so nodes grow steadily rather than shrinking back to their plain size half way. 0 switches at once.                                                                              |
-| `nodeSpacing`       | `40` (global `60`)    | The least room the graph gives each node, in pixels, 0 to 200: the side of the square each node would get if the graph's area were shared out evenly. A graph that would be drawn tighter is drawn bigger than the canvas, and the view shows part of it (see Big graphs). 0 always fits the whole graph in the canvas. Graphs drawn through the scripting API overflow the same way. |
-| `lensEdgePan`       | `60`                  | `follow` only, on a graph bigger than the canvas or while a highlighted node's neighbours lie out of sight. How close to an edge, in pixels, the mouse has to come for the view to move that way, 0 to 200. It moves faster the nearer the edge, up to 0.8 of the canvas's shorter side a second, and stops once the graph's edge is in view. 0 never moves the view.                 |
-| `scrollSpeed`       | `2`                   | `fixed` only. How far the graph moves for each pixel a finger drags it, at the centre of the lens, and how far a fling carries it, as a multiple of the finger's own movement, 0.1 to 10. 1 keeps the graph under the finger at the centre.                                                                                                                                           |
-
-### Tuning the highlight
-
-These time how the highlight of a clicked (or tapped) node fades, and how the physics comes to rest. `focusNodes` (on
-for the global graph) lets a click highlight a node, dimming everything that isn't linked to it.
-
-| Setting                     | Default               | What it does                                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `display.hoverFade`         | `250` (global `1000`) | Milliseconds the highlight takes to fade in and out, 0 to 2000: the highlighted neighbourhood's link colours and labels, and the dimming of the rest of the graph. Clicking straight from one node to a neighbour crossfades the two. 0 switches at once.                                                                                                                                                         |
-| `forces.simulationStopTime` | `1000`                | Milliseconds the physics takes to ease from moving to standing still once `stopAfter` or `stopEnergy` brings it to a stop, 0 to 10000. 0 stops it at once.                                                                                                                                                                                                                                                        |
-| `forces.stopAfter`          | `5`                   | Seconds the physics runs before it is brought to a stop (easing out over `simulationStopTime`, so stopped by then), 0 to 60, counted from whatever last set it going: the graph loading, a highlight beginning or ending, a drag moving a node, or nodes being revealed. Both groups (highlighted and rest) stop by then at the latest. 0 never stops it this way.                                                |
-| `forces.stopEnergy`         | `0.001`               | Percent of its peak energy at which the physics is brought to a stop (easing out over `simulationStopTime`), 0 to 100. The energy is the nodes' kinetic energy, the sum of their squared speeds, compared with the most it has been since whatever last set the physics going; the highlighted group and the rest are measured and stopped separately. See below for choosing a value. 0 never stops it this way. |
+`forces.stopAfter`, `forces.stopEnergy` and `forces.simulationStopTime` decide when the physics comes to rest. The
+energy that `stopEnergy` measures is the nodes' kinetic energy, the sum of their squared speeds, compared with the most
+it has been since whatever last set the physics going; the highlighted group and the rest are measured and stopped
+separately.
 
 `stopAfter` and `stopEnergy` cap how long the graph keeps moving, which saves battery on big graphs. Energy goes as
 speed squared, so `stopEnergy: 0.01` means "a hundredth of the fastest speed". The first layout starts with a burst
@@ -350,7 +314,9 @@ where they would have settled, while `0.01` ends it after 2 seconds, up to 50 pi
 the physics is kept warm on purpose, so its energy levels off at a few percent of its peak rather than falling away:
 there `stopAfter` is what stops it.
 
-These existing settings also change how the lens looks:
+### Tuning the lens
+
+The lens options are under `display` (see Configuration Options). These other settings also change how the lens looks:
 
 - `scale` spreads the graph out (above 1) or packs it in (below 1) before the lens is applied.
 - `nodeSize` sets the plain node size that the lens magnifies or shrinks.
