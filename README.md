@@ -4,7 +4,7 @@
 
 # Quartz Dandelion
 
-An organic graph view for [Quartz](https://quartz.jzhao.xyz/). Spun off from [Quartz Community Graph](https://github.com/quartz-community/graph).
+An organic graph view for [Quartz](https://quartz.jzhao.xyz/). Forked from [Quartz Community Graph](https://github.com/quartz-community/graph).
 
 ## Features
 
