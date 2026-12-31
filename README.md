@@ -6,6 +6,10 @@
 
 An organic graph view for [Quartz](https://quartz.jzhao.xyz/). Forked from [Quartz Community Graph](https://github.com/quartz-community/graph).
 
+[See it live](https://portfolio.cilantro.cc)
+
+[Download the obsidian plugin](https://github.com/cosmicpotato137/obsidian-dandelion)
+
 ## Features
 
 - **Local & Global Views** - See connections to the current page or explore the entire graph.
