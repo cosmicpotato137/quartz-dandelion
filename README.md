@@ -90,16 +90,16 @@ Which pages, tags and links appear in the graph.
 
 Dragging, zooming and the buttons on the graph.
 
-| Option               | Default                 | Range       | Description                                                                                                    |
-| -------------------- | ----------------------- | ----------- | -------------------------------------------------------------------------------------------------------------- |
-| `drag`               | `false` (global `true`) |             | Click and drag nodes to move them with a mouse. Always off on touch screens, where dragging scrolls the graph. |
-| `zoom`               | `false` (global `true`) |             | Zoom with the mouse wheel, a trackpad pinch or two fingers. Off, the wheel scrolls the page.                   |
-| `maxZoomIn`          | `400`                   | 100 to 1600 | With `zoom`, how far the graph zooms in, as a percentage of its first size.                                    |
-| `maxZoomOut`         | `25`                    | 1 to 100    | With `zoom`, how far the graph zooms out, as a percentage of its first size.                                   |
-| `homeButton`         | `false` (global `true`) |             | Show the home button.                                                                                          |
-| `homePage`           | `"index"`               |             | The slug of the page the home button goes to. A leading `/` and a `.md` ending are ignored.                    |
-| `locateButton`       | `false` (global `true`) |             | Show the locate button.                                                                                        |
-| `focusCurrentOnOpen` | `false` (global `true`) |             | Highlight the current page when the graph opens, and centre the view on it.                                    |
+| Option               | Default                 | Range       | Description                                                                                                                                                                               |
+| -------------------- | ----------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `drag`               | `false` (global `true`) |             | Click and drag nodes to move them with a mouse; a dragged node's neighbours follow it and the rest of the graph stays put. Always off on touch screens, where dragging scrolls the graph. |
+| `zoom`               | `false` (global `true`) |             | Zoom with the mouse wheel, a trackpad pinch or two fingers. Off, the wheel scrolls the page.                                                                                              |
+| `maxZoomIn`          | `400`                   | 100 to 1600 | With `zoom`, how far the graph zooms in, as a percentage of its first size.                                                                                                               |
+| `maxZoomOut`         | `25`                    | 1 to 100    | With `zoom`, how far the graph zooms out, as a percentage of its first size.                                                                                                              |
+| `homeButton`         | `false` (global `true`) |             | Show the home button.                                                                                                                                                                     |
+| `homePage`           | `"index"`               |             | The slug of the page the home button goes to. A leading `/` and a `.md` ending are ignored.                                                                                               |
+| `locateButton`       | `false` (global `true`) |             | Show the locate button.                                                                                                                                                                   |
+| `focusCurrentOnOpen` | `false` (global `true`) |             | Highlight the current page when the graph opens, and centre the view on it.                                                                                                               |
 
 ### Highlighting
 
