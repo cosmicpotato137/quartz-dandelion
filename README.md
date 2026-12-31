@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/dandelion.svg" alt="Dandelion" width="120">
+</p>
+
 # Quartz Dandelion
 
 An organic graph view for [Quartz](https://quartz.jzhao.xyz/). Spun off from [Quartz Community Graph](https://github.com/quartz-community/graph).

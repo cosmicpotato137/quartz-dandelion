@@ -1,0 +1,18 @@
+<!-- The dandelion clock from obsidian-dandelion's ribbon icon (src/icon.svg there), for the README.
+     An <img> SVG cannot inherit the page's text colour, so the stroke is a grey that reads on GitHub's
+     light and dark themes alike. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <g fill="none" stroke="#8b949e" stroke-width="6.8"
+     stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="47" cy="46.9" r="9.8"/>
+    <path d="M47 37.1 L47 20.4 M54.1 13.4 L47 20.4 L39.9 13.4"/>
+    <path d="M40.1 40 L27.3 27.2 M27.3 17.2 L27.3 27.2 L17.3 27.2"/>
+    <path d="M37.2 46.9 L20.6 46.9 M13.5 39.8 L20.6 46.9 L13.5 54"/>
+    <path d="M40.1 53.8 L27.3 66.6 M17.3 66.6 L27.3 66.6 L27.3 76.6"/>
+    <path d="M47 56.7 L47 73.4 M39.9 80.4 L47 73.4 L54.1 80.4"/>
+    <path d="M54 53.8 L66.7 66.6 M66.7 76.6 L66.7 66.6 L76.7 66.6"/>
+    <path d="M56.8 46.9 L73.5 46.9 M80.6 54 L73.5 46.9 L80.6 39.8"/>
+    <path d="M47 73.4 L47 92.6"/>
+    <path d="M64.6 29.3 L76.5 17.4 M86.5 17.4 L76.5 17.4 L76.5 7.4"/>
+  </g>
+</svg>
