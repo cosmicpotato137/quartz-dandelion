@@ -9,7 +9,7 @@ An organic graph view for [Quartz](https://quartz.jzhao.xyz/). Spun off from [Qu
 - **Responsive Navigation** - No more click and drag! Moving the mouse pans and zooms automatically.
 - **Smooth Animations** - D3 force simulation, drawn by a single WebGL2 canvas.
 - **External Links** - All links appear on the graph, not just internal ones.
-- **Useful Buttons** - Home and Locate buttons that center tha graph on the homepage or the current page.
+- **Useful Buttons** - Home and Locate buttons that center tha graph on the homepage or the current page, and Back and Forward buttons that step through the nodes highlighted before.
 - **Keyboard Shortcuts** - `Ctrl/Cmd + G` toggles the global graph.
 
 ## Installation
@@ -31,13 +31,14 @@ plugins:
       priority: 10
 ```
 
-| Where                         | What                                                                                                                       |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Local graph                   | The pages round the current page, in the sidebar.                                                                          |
-| Expand button, `Ctrl/Cmd + G` | The global graph, in a square modal. It opens on the current page, highlighted. Click outside or press Escape to close it. |
-| Home button (a house)         | Highlights the home page and brings it into view, zoomed as at first.                                                      |
-| Locate button (a crosshair)   | Highlights the current page and brings it into view.                                                                       |
-| Tag button                    | Shows or hides tags in every graph.                                                                                        |
+| Where                         | What                                                                                                                                                                              |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local graph                   | The pages round the current page, in the sidebar.                                                                                                                                 |
+| Expand button, `Ctrl/Cmd + G` | The global graph, in a square modal. It opens on the current page, highlighted. Click outside or press Escape to close it.                                                        |
+| Home button (a house)         | Highlights the home page and brings it into view, zoomed as at first.                                                                                                             |
+| Locate button (a crosshair)   | Highlights the current page and brings it into view.                                                                                                                              |
+| Back and forward (arrows)     | Highlight the nodes highlighted before, one at a time in the order they were highlighted, and bring each into view. With nothing highlighted, back highlights the last one again. |
+| Tag button                    | Shows or hides tags in every graph.                                                                                                                                               |
 
 Every graph navigates by clicks. On the global graph, the first click on a node (or its label)
 highlights it and its neighbours and dims the rest, and a second click opens it; on the local
@@ -99,6 +100,7 @@ Dragging, zooming and the buttons on the graph.
 | `homeButton`         | `false` (global `true`) |             | Show the home button.                                                                                                                                                                     |
 | `homePage`           | `"index"`               |             | The slug of the page the home button goes to. A leading `/` and a `.md` ending are ignored.                                                                                               |
 | `locateButton`       | `false` (global `true`) |             | Show the locate button.                                                                                                                                                                   |
+| `historyButtons`     | `false` (global `true`) |             | Show the back and forward buttons, which step through the nodes highlighted before.                                                                                                       |
 | `focusCurrentOnOpen` | `false` (global `true`) |             | Highlight the current page when the graph opens, and centre the view on it.                                                                                                               |
 
 ### Highlighting

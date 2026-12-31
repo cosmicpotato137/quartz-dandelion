@@ -1,5 +1,5 @@
-// Shared by every graph button: the global graph button, and the home button and tag toggle the
-// graph script adds. Each shows its `data-tooltip` below it, right-aligned, so it stays inside the
+// Shared by every graph button: the global graph button, and the back, forward, home and locate
+// buttons and tag toggle the graph script adds. Each shows its `data-tooltip` below it, right-aligned, so it stays inside the
 // graph's box, on screens that can hover (or when focused from the keyboard).
 %graph-button {
   cursor: pointer;
@@ -23,6 +23,16 @@
 
   &:hover {
     background-color: color-mix(in srgb, var(--lightgray) 50%, transparent);
+  }
+
+  // The back or forward button while it has nowhere to go.
+  &:disabled {
+    cursor: default;
+    opacity: 0.4;
+
+    &:hover {
+      background-color: transparent;
+    }
   }
 
   &[data-tooltip]::after {

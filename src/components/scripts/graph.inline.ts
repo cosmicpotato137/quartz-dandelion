@@ -91,6 +91,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
   // Zooming with the mouse wheel eases this fraction of the way to the new zoom each frame (at
   // 60 fps).
   var ZOOM_EASE = 0.3;
+  // The most highlighted nodes the back button can go back through.
+  var TRAIL_LENGTH = 100;
 
   function numberOr(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
@@ -197,6 +199,16 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>' +
       '<polyline points="9 22 9 12 15 12 15 22"/></svg>';
 
+    var backIconSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>';
+
+    var forwardIconSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
+
     var locateIconSvg =
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
       'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -233,6 +245,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // A toggle button keeps one label; aria-pressed says whether tags are currently hidden.
       button.setAttribute("aria-label", "Hide tags");
     }
+
+    // The nodes each of the page's own graphs has highlighted, for its back and forward buttons:
+    // the local graph's and the global graph's, kept while the site is open in the tab, so a
+    // graph drawn again (on another page, or reopened) goes on from them. `ids` in the order they
+    // were highlighted, `at` the index of the one highlighted last, or walked to last (-1: none).
+    var trails = { local: { ids: [], at: -1 }, global: { ids: [], at: -1 } };
 
     // The files the GraphExternalLinks emitter writes (see shared.ts), by slug: each fetched once,
     // and only if a graph needs it. One that can't be loaded is {}.
@@ -353,6 +371,12 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       var showHomeButton = !directed && config.homeButton === true;
       var showLocateButton = !directed && config.locateButton === true;
       var focusCurrentPage = !directed && config.focusCurrentOnOpen === true;
+      // The back and forward buttons walk the trail of nodes this graph has highlighted (see
+      // walkTrail), which outlasts it. A directed graph has none.
+      var showTrailButtons = !directed && config.historyButtons === true;
+      var trail = directed
+        ? null
+        : trails[graph.classList.contains("global-graph-container") ? "global" : "local"];
       // The home page's node ID, as the graph names pages ("index" for the site's home page).
       var homeId = typeof config.homePage === "string" ? config.homePage.trim() : "";
       homeId = simplifySlug(homeId.replace(/^\/+/, "").replace(/\.md$/i, ""));
@@ -552,10 +576,28 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       // the container is next redrawn).
       var homeButton = null;
       var locateButton = null;
-      if (showHomeButton || showLocateButton || canToggleTags) {
+      var backButton = null;
+      var forwardButton = null;
+      if (showTrailButtons || showHomeButton || showLocateButton || canToggleTags) {
         var controls = document.createElement("div");
         controls.className = "graph-controls";
         graph.appendChild(controls);
+        if (showTrailButtons) {
+          backButton = graphButton(
+            controls,
+            "graph-back",
+            backIconSvg,
+            "Previous highlighted page",
+            goBack,
+          );
+          forwardButton = graphButton(
+            controls,
+            "graph-forward",
+            forwardIconSvg,
+            "Next highlighted page",
+            goForward,
+          );
+        }
         if (showHomeButton) {
           homeButton = graphButton(
             controls,
@@ -1452,6 +1494,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         // Told at the start of the next frame, so a director revealing nodes in response never
         // changes what is in play halfway through drawing one.
         if (typeof director.onHover === "function") hoverEvents.push(newHoveredId);
+        if (newHoveredId !== null) recordTrail(newHoveredId);
+        showTrail();
       }
 
       // Whether clicking node `id` opens it; a director can say no.
@@ -2635,7 +2679,56 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
       function goToCurrent() {
         goToPage(slug, false);
       }
+
+      // The trail of highlighted nodes (see `trails`). A node highlighted other than by the back
+      // and forward buttons goes after the one highlighted last, and the ones the buttons went
+      // back past are let go of, as a browser's history does when a page is opened from one gone
+      // back to. The same node highlighted again goes down once.
+      function recordTrail(id) {
+        if (!trail || trail.ids[trail.at] === id) return;
+        trail.ids.splice(trail.at + 1);
+        trail.ids.push(id);
+        if (trail.ids.length > TRAIL_LENGTH) trail.ids.splice(0, trail.ids.length - TRAIL_LENGTH);
+        trail.at = trail.ids.length - 1;
+      }
+
+      // The index of the trail's node the back (`step` -1) or forward (1) button goes to: the
+      // next one that way that is in the graph now and isn't the one highlighted; -1 for none.
+      // With nothing highlighted, back goes first to the node highlighted last.
+      function trailTarget(step) {
+        if (!trail) return -1;
+        var from = hoveredNodeId === null && step < 0 ? trail.at + 1 : trail.at;
+        for (var i = from + step; i >= 0 && i < trail.ids.length; i += step) {
+          var id = trail.ids[i];
+          if (id !== hoveredNodeId && simById.has(id) && isInPlay(id)) return i;
+        }
+        return -1;
+      }
+
+      // Highlights the trail's node `step` from the one highlighted (see trailTarget), and brings
+      // it into view as the locate button brings the current page.
+      function walkTrail(step) {
+        var i = trailTarget(step);
+        if (i < 0) return;
+        trail.at = i;
+        goToPage(trail.ids[i], false);
+        showTrail();
+      }
+      function goBack() {
+        walkTrail(-1);
+      }
+      function goForward() {
+        walkTrail(1);
+      }
+
+      // Greys out the back or forward button while it has nowhere to go.
+      function showTrail() {
+        if (backButton) backButton.disabled = trailTarget(-1) < 0;
+        if (forwardButton) forwardButton.disabled = trailTarget(1) < 0;
+      }
+
       if (focusCurrentPage) goToPage(slug, true);
+      showTrail();
 
       // --- The simulated window: a graph bigger than the canvas is only simulated round the view. ---
 
@@ -2884,6 +2977,8 @@ import { externalLinksSlug, graphConfigSlug, linkImagesSlug, mergeGraphConfig } 
         canvas.removeEventListener("wheel", onWheel);
         if (homeButton) homeButton.removeEventListener("click", goHome);
         if (locateButton) locateButton.removeEventListener("click", goToCurrent);
+        if (backButton) backButton.removeEventListener("click", goBack);
+        if (forwardButton) forwardButton.removeEventListener("click", goForward);
         window.removeEventListener("pointermove", onWindowPointerMove);
         document.documentElement.removeEventListener("mouseleave", onDocumentMouseLeave);
         document.removeEventListener("themechange", onThemeChange);

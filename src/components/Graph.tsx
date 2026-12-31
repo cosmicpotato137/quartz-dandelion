@@ -75,6 +75,14 @@ export interface D3Config {
    */
   locateButton?: boolean;
   /**
+   * Show back and forward buttons on the graph that highlight the nodes highlighted before, in the
+   * order they were highlighted, as a browser's do its pages, and bring each into view. With
+   * nothing highlighted, back highlights the last node again. Each graph keeps its own trail while
+   * the site is open in the tab, so it goes on from it on another page or when reopened, stepping
+   * past nodes that aren't in the graph there (default: local false, global true).
+   */
+  historyButtons?: boolean;
+  /**
    * Highlight the current page as soon as the graph opens, as the home button does, and on a touch
    * screen also bring it to the centre (default: local false, global true).
    */
@@ -156,6 +164,7 @@ const localGraphDefaults: D3Config = {
   homeButton: false,
   homePage: "index",
   locateButton: false,
+  historyButtons: false,
   focusCurrentOnOpen: false,
   depth: 1,
   scale: 1,
@@ -172,7 +181,8 @@ const localGraphDefaults: D3Config = {
 const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
   localGraph: localGraphDefaults,
   // The whole graph, focusing on a highlighted neighbourhood. It zooms, and it opens on the
-  // current page, highlighted, with buttons that go to the home page and back to it.
+  // current page, highlighted, with buttons that go to the home page and back to it, and back and
+  // forward through the nodes highlighted.
   globalGraph: {
     ...localGraphDefaults,
     drag: true,
@@ -181,6 +191,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     zoom: true,
     homeButton: true,
     locateButton: true,
+    historyButtons: true,
     focusCurrentOnOpen: true,
     display: globalDisplayOptions,
     forces: globalForceOptions,
